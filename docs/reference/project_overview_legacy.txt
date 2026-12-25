@@ -1,0 +1,9 @@
+正式名称：Acoustic Radical Biblio Works
+略称：ARBW
+ACASHA内表記：ACASHA-ARBW
+
+Works には、単なる文章生成器ではなく、情報収集・検証・知識化・更新・各種成果物への展開を行う知識工房／知識生産設備という意味を持たせます。
+
+現時点の定義は次のとおりです。
+
+ACASHA-ARBWは、SEOblogAutoWritingを含む複数機能を統合し、生きた知識ベースを継続的に生産・更新・再利用するシステム。

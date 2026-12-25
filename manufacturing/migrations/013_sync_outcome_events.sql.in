@@ -1,0 +1,25 @@
+-- Migration 0013: complete missing safe result events; no recovery rewrite.
+BEGIN;
+DO $gate$
+BEGIN
+ IF current_user <> 'db_migrator' THEN
+   RAISE EXCEPTION 'ARBW_MIGRATION_ROLE_REQUIRED';
+ END IF;
+ IF NOT pg_try_advisory_xact_lock(hashtext('ARBW_SCHEMA_MIGRATION')) THEN
+   RAISE EXCEPTION 'ARBW_MIGRATION_LOCK_BUSY';
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM arbw.schema_migration
+                WHERE migration_id='0012_retry_public_list') THEN
+   RAISE EXCEPTION 'ARBW_0013_PRIOR_MIGRATION_REQUIRED';
+ END IF;
+ IF EXISTS (SELECT 1 FROM arbw.schema_migration
+            WHERE migration_id='0013_sync_outcome_events') THEN
+   RAISE EXCEPTION 'ARBW_0013_ALREADY_APPLIED';
+ END IF;
+END;
+$gate$;
+SET LOCAL ROLE db_owner;
+__INSTALL_0013__
+INSERT INTO arbw.schema_migration(migration_id,source_sha256)
+VALUES ('0013_sync_outcome_events','__SOURCE_SHA256_0013__');
+COMMIT;

@@ -1,0 +1,1 @@
+SELECT condition_id::text AS condition_id,provider_code,model_id,model_revision,dimensions FROM arbw.embedding_condition WHERE lifecycle_state='ACTIVE' ORDER BY condition_id LIMIT 1;

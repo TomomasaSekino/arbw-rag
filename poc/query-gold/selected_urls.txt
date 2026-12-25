@@ -1,0 +1,6 @@
+https://site-a.example/article-1001/
+https://site-a.example/article-1002/
+https://site-a.example/sample-article/
+https://site-a.example/article-1003/
+https://site-a.example/article-1004/
+https://site-a.example/sample-article-long-slug/

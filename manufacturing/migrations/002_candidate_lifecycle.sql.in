@@ -1,0 +1,45 @@
+-- WBS-DATA-01 incremental migration 0002: ND-SYNC-008..012/029 lifecycle.
+-- Source-only template, no automatic production apply.
+-- The installer MUST have approved Platform 07 gates (backup, versions,
+-- schema hash, migration window and credentials) before a real DB call.
+BEGIN;
+
+DO $arbw_migration_gate$
+BEGIN
+    IF current_user <> 'db_migrator' THEN
+        RAISE EXCEPTION 'ARBW_MIGRATION_ROLE_REQUIRED';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM information_schema.tables
+        WHERE table_schema='arbw' AND table_name='schema_migration'
+    ) THEN
+        RAISE EXCEPTION 'ARBW_INITIAL_SCHEMA_REQUIRED';
+    END IF;
+    IF NOT pg_try_advisory_xact_lock(hashtext('ARBW_SCHEMA_MIGRATION')) THEN
+        RAISE EXCEPTION 'ARBW_MIGRATION_LOCK_BUSY';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM arbw.schema_migration
+        WHERE migration_id='0001_initial_schema'
+    ) THEN
+        RAISE EXCEPTION 'ARBW_INITIAL_MIGRATION_RECORD_MISSING';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM arbw.schema_migration
+        WHERE migration_id='0002_candidate_lifecycle'
+    ) THEN
+        RAISE EXCEPTION 'ARBW_CANDIDATE_MIGRATION_ALREADY_APPLIED';
+    END IF;
+END;
+$arbw_migration_gate$;
+
+SET LOCAL ROLE db_owner;
+
+-- Restricted invoker function: owns locks only within its own statement.
+__CANDIDATE_LIFECYCLE_SQL__
+
+-- Journal is owned by db_owner; application roles have no migration writes.
+INSERT INTO arbw.schema_migration(migration_id, source_sha256)
+VALUES ('0002_candidate_lifecycle', '__CANDIDATE_MIGRATION_SHA256__');
+
+COMMIT;

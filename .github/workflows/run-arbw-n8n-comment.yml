@@ -1,0 +1,76 @@
+name: ARBW | n8n Workflowコメント実行
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  issues: write
+  pull-requests: write
+  actions: read
+
+jobs:
+  validate-comment:
+    # Reject without reaction, comment, or calling the runner unless BOTH
+    # GitHub-verified ownership predicates hold.
+    if: >-
+      ${{ github.event.comment.author_association == 'OWNER' &&
+          github.event.comment.user.login == github.repository_owner }}
+    runs-on: ubuntu-latest
+    outputs:
+      accepted: ${{ steps.parse.outputs.accepted }}
+      workflow: ${{ steps.parse.outputs.workflow }}
+      query: ${{ steps.parse.outputs.query }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: コメント本文を isolated Python で解析
+        id: parse
+        env:
+          ARBW_COMMENT_BODY: ${{ github.event.comment.body }}
+        shell: bash
+        run: python3 -I manufacturing/deploy/parse_arbw_comment.py
+      - name: 受け付けたコメントに 👀 を付ける
+        if: steps.parse.outputs.accepted == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMENT_ID: ${{ github.event.comment.id }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          gh api -X POST "repos/$GH_REPO/issues/comments/$COMMENT_ID/reactions" -f content=eyes
+
+  run-n8n:
+    needs: validate-comment
+    if: needs.validate-comment.outputs.accepted == 'true'
+    uses: ./.github/workflows/run-arbw-n8n.yml
+    with:
+      workflow: ${{ needs.validate-comment.outputs.workflow }}
+      query: ${{ needs.validate-comment.outputs.query }}
+    secrets: inherit
+
+  reply:
+    needs: [validate-comment, run-n8n]
+    if: >-
+      ${{ always() && needs.validate-comment.outputs.accepted == 'true' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: マスク済みの n8n 実行結果を取得
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        continue-on-error: true
+        with:
+          name: arbw-run-result
+          path: arbw-run-artifact
+      - name: 同じIssueまたはPRに1件だけ結果コメントを返信
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARBW_ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ARBW_WORKFLOW: ${{ needs.validate-comment.outputs.workflow }}
+          ARBW_JOB_RESULT: ${{ needs.run-n8n.result }}
+        shell: bash
+        run: python3 -I manufacturing/deploy/report_arbw_comment.py

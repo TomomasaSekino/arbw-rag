@@ -1,0 +1,221 @@
+{
+  "dataset_kind": "acceptance",
+  "dataset_version": "acceptance-v1",
+  "dataset_sha256": "53fcf4215b234a12079655661d8d781ff232631fb18dd70a8f3a568627e84ae1",
+  "queries": [
+    {
+      "id": "ACCEPTANCE-DIRECT-01",
+      "type": "direct_term",
+      "query": "アジングリールで標準とされる番手は1000番と2000番のどちらですか？",
+      "gold_article_ids": [362],
+      "gold_chunks": [{"article_id": 362, "chunk_index": 1, "chunk_sha256": "7684db67ea704322345d78e1c0c2305d696204fdd5dbd7505f68a30d277952b8"}],
+      "rationale": "article 362は1000番と2000番の特徴を比較し、2000番をアジングの標準と明示している。Gold chunkは両番手の差と標準の判断を同時に含む。",
+      "incorrect_boundary": "1000番の軽さだけ、2500番の用途だけ、または番手という語だけを述べ、標準が2000番であることへ答えない記事またはchunkは誤答とする。",
+      "author": "Codex"
+    },
+    {
+      "id": "ACCEPTANCE-DIRECT-02",
+      "type": "direct_term",
+      "query": "アジングでPEラインに結ぶリーダーの一般的な長さの目安は何cmですか？",
+      "gold_article_ids": [1073],
+      "gold_chunks": [{"article_id": 1073, "chunk_index": 6, "chunk_sha256": "36a21b60865a622c82ee62c626afa6e9d67b28d399dc3f9282e02ca6792aa926"}],
+      "rationale": "article 1073はPEライン用リーダーの一般的な目安を30〜60cmと示し、長すぎる場合と短すぎる場合の問題も説明している。",
+      "incorrect_boundary": "リーダーの号数、素材、ノットだけを扱う記事や、場所別の例だけで一般的な30〜60cmの目安を示さないchunkは誤答とする。",
+      "author": "Codex"
+    },
+    {
+      "id": "ACCEPTANCE-DIRECT-03",
+      "type": "direct_term",
+      "query": "自作アシストフックの針先は、ジグヘッドのベンドから何cm程度出すのが目安ですか？",
+      "gold_article_ids": [1090],
+      "gold_chunks": [{"article_id": 1090, "chunk_index": 3, "chunk_sha256": "90c628ac3c13def5b8658d65473b80837f3f846db1a5a66b9b0dd86bedd07232"}],
+      "rationale": "article 1090はアシストフックの長短による問題を区別し、ベンドから針先を1〜2cm程度出す基準を明示している。",
+      "incorrect_boundary": "アシストラインの素材、結び方、ワーム全長別の例だけを述べ、ベンド基準の1〜2cmへ答えない記事またはchunkは誤答とする。",
+      "author": "Codex"
+    },
+    {
+      "id": "ACCEPTANCE-DIRECT-04",
+      "type": "direct_term",
+      "query": "L字メソッドでは、ジグヘッドにどのような軌道を描かせますか？",
+      "gold_article_ids": [1331],
+      "gold_chunks": [{"article_id": 1331, "chunk_index": 1, "chunk_sha256": "12dceeeba46fa5f211b567d139d940424dc627d7268f043cf081ab8a2d25b021"}],
+      "rationale": "article 1331はL字メソッドを、フリーフォールによる垂直落下から水平移動へつなぎ、水中でL字の軌道を描かせる釣法として説明している。",
+      "incorrect_boundary": "トゥイッチ、フォール、さびく動作の一つだけを説明する記事や、L字という語があるだけで垂直から水平への軌道を示さないchunkは誤答とする。",
+      "author": "Codex"
+    },
+    {
+      "id": "ACCEPTANCE-DIRECT-05",
+      "type": "direct_term",
+      "query": "アジングのゼロテンションとは、ラインをどのような状態に保つことですか？",
+      "gold_article_ids": [1471],
+      "gold_chunks": [{"article_id": 1471, "chunk_index": 1, "chunk_sha256": "8021d74079faaaabd205cf673c2a0cff166d296ca51c54998144f82b46ceb831"}],
+      "rationale": "article 1471はゼロテンションを、ジグヘッドの重みを感じるか感じないかの境界でラインを張らず緩めずに保つ状態と定義している。",
+      "incorrect_boundary": "完全に張るフルテンション、糸フケを出すフリーテンション、または自然に沈めることだけを述べ、張らず緩めずの状態へ答えない記事またはchunkは誤答とする。",
+      "author": "Codex"
+    },
+    {
+      "id": "ACCEPTANCE-DIRECT-06",
+      "type": "direct_term",
+      "query": "ワームのちょん掛けでは、先端から何mm程度の位置に針を通しますか？",
+      "gold_article_ids": [1664],
+      "gold_chunks": [{"article_id": 1664, "chunk_index": 1, "chunk_sha256": "404f9d36a111dfa26d2f0cafff6000e3c3140ba02851737086ea6534d87f142a"}],
+      "rationale": "article 1664はちょん掛けの刺す位置をワーム先端から1〜2mm程度の硬い部分と具体化し、深すぎる場合と浅すぎる場合も区別している。",
+      "incorrect_boundary": "通し刺しの手順、針先の向き、または先端へ浅く刺すという説明だけで1〜2mmの位置を示さない記事またはchunkは誤答とする。",
+      "author": "Codex"
+    },
+    {
+      "id": "ACCEPTANCE-DIRECT-07",
+      "type": "direct_term",
+      "query": "ハイギアをジグ単で使う最大のメリットは何ですか？",
+      "gold_article_ids": [1728],
+      "gold_chunks": [{"article_id": 1728, "chunk_index": 1, "chunk_sha256": "39ccec67d87b3d865de819610a2dbe40ebb301b3deeb77616e996c510f33bcc8"}],
+      "rationale": "article 1728はハイギアをジグ単で使う最大の利点を、キャスト直後や風・潮流で生じた糸フケの素早い回収と明示している。",
+      "incorrect_boundary": "手返し、魚の回収速度、汎用性だけを述べ、ジグ単での主要利点である糸フケ回収へ答えない記事またはchunkは誤答とする。",
+      "author": "Codex"
+    },
+    {
+      "id": "ACCEPTANCE-PARAPHRASE-01",
+      "type": "paraphrase",
+      "query": "夜が明け始めてから日が昇るまでに良型を狙いやすいのはなぜですか？",
+      "gold_article_ids": [1004],
+      "gold_chunks": [{"article_id": 1004, "chunk_index": 2, "chunk_sha256": "82752f204b5fb83862b773d2a8993161fb1138d6aaba7243ebbf841e81b63c93"}],
+      "rationale": "article 1004は朝マズメを夜明け前から日の出までと定め、警戒心の強い大型ほど明るくなる前に捕食して深場へ戻るため良型を狙いやすいと説明している。",
+      "incorrect_boundary": "夕方の群れの接岸、日の出時刻、単なる朝の高活性だけを述べ、良型が暗いうちに捕食して深場へ戻る理由へ答えない記事またはchunkは誤答とする。",
+      "author": "Codex"
+    },
+    {
+      "id": "ACCEPTANCE-PARAPHRASE-02",
+      "type": "paraphrase",
+      "query": "月が明るい夜は、いつもの灯り周りでアジの居場所を絞りにくくなるのはなぜですか？",
+      "gold_article_ids": [1026],
+      "gold_chunks": [{"article_id": 1026, "chunk_index": 4, "chunk_sha256": "c6041afee2f63032d1e3b534bfba715e0885ed744b7a44ee7261095d44f97b81"}],
+      "rationale": "article 1026は満月で海面全体が照らされるとプランクトンが常夜灯へ集中せず海全体へ散り、それを追うアジも広範囲へ散ると説明している。",
+      "incorrect_boundary": "満月時の警戒心、ワームサイズ、影の狙い方だけを述べ、光源の分散からプランクトンとアジが散る因果へ答えない記事またはchunkは誤答とする。",
+      "author": "Codex"
+    },
+    {
+      "id": "ACCEPTANCE-PARAPHRASE-03",
+      "type": "paraphrase",
+      "query": "気圧が下がると、アジが浅い層へ移りやすくなるのはなぜですか？",
+      "gold_article_ids": [1032],
+      "gold_chunks": [{"article_id": 1032, "chunk_index": 3, "chunk_sha256": "fe31c2674fcb9f277de3935b72fe32c667d7cec4a921b95fef3455c14312625f"}],
+      "rationale": "article 1032は気圧低下で海面を押す力と水圧が下がり、アジの浮袋が膨張して浮力が増すため浅いレンジへ上がりやすくなると説明している。",
+      "incorrect_boundary": "低気圧で活性が上がるという相関、荒天前の捕食、表層攻略だけを述べ、浮袋と浮力の仕組みへ答えない記事またはchunkは誤答とする。",
+      "author": "Codex"
+    },
+    {
+      "id": "ACCEPTANCE-PARAPHRASE-04",
+      "type": "paraphrase",
+      "query": "水が濁って視界が悪い日に、ワームの輪郭を魚へ見つけてもらいやすい色はどのような色ですか？",
+      "gold_article_ids": [1052],
+      "gold_chunks": [{"article_id": 1052, "chunk_index": 5, "chunk_sha256": "b5ba6b2b1ef54076776754dfd91bb1d781f1e9da7e597a517275bdbc3605a57f"}],
+      "rationale": "article 1052は濁り潮では光を透過しないソリッド系が輪郭を出しやすく、白・黒・チャート・ピンクを具体例として挙げている。",
+      "incorrect_boundary": "澄み潮向けのクリア系、ラメの使い分け、発光の強さだけを述べ、濁りで輪郭を出すソリッド系へ答えない記事またはchunkは誤答とする。",
+      "author": "Codex"
+    },
+    {
+      "id": "ACCEPTANCE-PARAPHRASE-05",
+      "type": "paraphrase",
+      "query": "重いシンカーと軽いジグヘッドを遠投した後の仕掛け絡みを防ぐため、着水直前に何をしますか？",
+      "gold_article_ids": [1126],
+      "gold_chunks": [{"article_id": 1126, "chunk_index": 1, "chunk_sha256": "1aef3456ebf5105527debf073b572f16854261b0ef5682033c52fea34715e11e"}],
+      "rationale": "article 1126はキャロの飛行中の回転と着水時の絡みを防ぐため、着水直前にスプールエッジへ指を軽く触れてライン放出へブレーキをかけるサミングを説明している。",
+      "incorrect_boundary": "ゆったりしたキャスト、リーダー長の調整、着水後のライン操作だけを述べ、着水直前のサミング操作へ答えない記事またはchunkは誤答とする。",
+      "author": "Codex"
+    },
+    {
+      "id": "ACCEPTANCE-PARAPHRASE-06",
+      "type": "paraphrase",
+      "query": "照明のない夜にアジの回遊ルートや捕食場所を絞るには、どのような地形を優先しますか？",
+      "gold_article_ids": [1289],
+      "gold_chunks": [{"article_id": 1289, "chunk_index": 4, "chunk_sha256": "4be1037b1a7c961e79e7697b188fb97b6c9a4d80bfbebec9c62ccdc5f6ade432"}],
+      "rationale": "article 1289は常夜灯がない場合に、潮が当たる堤防・岬の先端や狭い水道を回遊ルートとして、ブレイクや沈み根などの地形変化を捕食場所として挙げている。",
+      "incorrect_boundary": "単に暗い場所、常夜灯の明暗、月齢だけを扱う記事や、潮通しと地形変化の具体例を示さず質問へ答えないchunkは誤答とする。",
+      "author": "Codex"
+    },
+    {
+      "id": "ACCEPTANCE-PARAPHRASE-07",
+      "type": "paraphrase",
+      "query": "表層のサバに先に食われるとき、本命がいる底へルアーを届けるにはどう沈めますか？",
+      "gold_article_ids": [1636],
+      "gold_chunks": [{"article_id": 1636, "chunk_index": 3, "chunk_sha256": "38014b12482d36b88a5b510c284e7bed9ddf5ce4bebd6199e6e5c8ce14d636e1"}],
+      "rationale": "article 1636はサバのいる表層を素早く突破するため、ジグヘッドを重くし、着水後はラインを張りすぎずフリーフォールで一気にボトムへ沈めると説明している。",
+      "incorrect_boundary": "サバを狙う速巻き、派手なカラーの回避、群れが去るまで待つ方法だけを述べ、重さと落下方法によるボトム到達へ答えない記事またはchunkは誤答とする。",
+      "author": "Codex"
+    },
+    {
+      "id": "ACCEPTANCE-MULTI-01",
+      "type": "multi_concept",
+      "query": "初めて1g前後のジグ単用ロッドを選ぶなら、長さと硬さはどの組み合わせが扱いやすいですか？",
+      "gold_article_ids": [399],
+      "gold_chunks": [{"article_id": 399, "chunk_index": 3, "chunk_sha256": "cbd2e215c10b75d916aae2e2e2ec1f3165f898c2c94f475b21d1f1b2c4e8fe5a"}],
+      "rationale": "article 399は初心者のジグ単用として、飛距離と操作性の釣り合う6フィート前後と、アタリを弾かずエステルラインを守るULクラスを同じ選定説明で示している。",
+      "incorrect_boundary": "ロッドの長さだけ、硬さだけ、ティップ種別だけ、または製品名だけを示す記事またはchunkは誤答とする。6フィート前後とULの両方へ答える必要がある。",
+      "author": "Codex"
+    },
+    {
+      "id": "ACCEPTANCE-MULTI-02",
+      "type": "multi_concept",
+      "query": "何kmも歩くランガンと、真夏に一か所で待つ釣りでは、クーラーボックスの容量・断熱性能をどう選び分けますか？",
+      "gold_article_ids": [1136],
+      "gold_chunks": [{"article_id": 1136, "chunk_index": 16, "chunk_sha256": "4468c4fa948ac3b9570d7f436c5d8884a63b3da569c76f8e05fae25fb880e771"}],
+      "rationale": "article 1136は長距離ランガンでは10L以下の軽量・コンパクトなスチロールモデルを、真夏の定点釣りでは堅牢で真空パネルの保冷力が高いモデルを推奨している。",
+      "incorrect_boundary": "容量、重量、保冷力の一項目だけを比較する記事や、ランガンと真夏の定点釣りの一方にしか答えないchunkは誤答とする。",
+      "author": "Codex"
+    },
+    {
+      "id": "ACCEPTANCE-MULTI-03",
+      "type": "multi_concept",
+      "query": "ワーム同士の溶解や液漏れを防ぎつつ、ランガンで一軍ワームをすぐ使えるようにどう収納しますか？",
+      "gold_article_ids": [1153],
+      "gold_chunks": [{"article_id": 1153, "chunk_index": 3, "chunk_sha256": "10e4fcea97021856f98090e6e82936e255dfe6f64284d98f743e63e6e506e084"}],
+      "rationale": "article 1153は液漏れや異素材接触による溶解を避ける基本をパッケージ保管としつつ、頻用する一軍だけは素材を混ぜず仕切り付き薄型ケースへ小分けする運用を示している。",
+      "incorrect_boundary": "全ワームを同じケースへ移す方法、パッケージ保管だけ、または携帯性だけを述べ、安全な保管と素早い利用の両方を満たさない記事またはchunkは誤答とする。",
+      "author": "Codex"
+    },
+    {
+      "id": "ACCEPTANCE-MULTI-04",
+      "type": "multi_concept",
+      "query": "汎用バッグで小物をすぐ取り出せるようにし、リグ交換時に両手も空けるには、どんな2つのカスタムをしますか？",
+      "gold_article_ids": [1202],
+      "gold_chunks": [{"article_id": 1202, "chunk_index": 4, "chunk_sha256": "8986befd1c349688da77ea5abd4f0d3f0e44cecd1864c3b565280eafb687f1e8"}],
+      "rationale": "article 1202はDカンへカラビナやピンオンリールを付けて小物を即時利用できるようにし、サイドへ後付けロッドホルダーを装着して両手を空ける方法を併記している。",
+      "incorrect_boundary": "ファスナーの引き手、内部の仕切り、小物吊り下げ、ロッド保持のいずれか一方だけを説明し、即時アクセスと両手解放の両方へ答えない記事またはchunkは誤答とする。",
+      "author": "Codex"
+    },
+    {
+      "id": "ACCEPTANCE-MULTI-05",
+      "type": "multi_concept",
+      "query": "荷物を最小化すると、アジに出会う確率と微細なアタリへの集中力の両方が上がるのはなぜですか？",
+      "gold_article_ids": [1430],
+      "gold_chunks": [{"article_id": 1430, "chunk_index": 2, "chunk_sha256": "5f17d306bbd483936c8d0a81194efac2c43d2182c4e8692185c505e7f8c47bac"}],
+      "rationale": "article 1430は荷物を減らすと移動・見切り・キャストの回数が増えて魚との遭遇確率が上がり、肩腰の疲労も減るため繊細なアタリへ長く集中できると説明している。",
+      "incorrect_boundary": "持ち物一覧、バッグ容量、移動のしやすさだけ、または疲労軽減だけを述べ、遭遇確率と集中力の両方の因果へ答えない記事またはchunkは誤答とする。",
+      "author": "Codex"
+    },
+    {
+      "id": "ACCEPTANCE-MULTI-06",
+      "type": "multi_concept",
+      "query": "常夜灯で1g前後のジグ単をじっくり扱う場合と、重いリグを遠投して強風下で探る場合では、ギア比をどう選び分けますか？",
+      "gold_article_ids": [1741],
+      "gold_chunks": [{"article_id": 1741, "chunk_index": 7, "chunk_sha256": "10d55b6284c6c59098c6e079a3a6245e8107de5e9bb742152c78cd707b3f4b48"}],
+      "rationale": "article 1741は常夜灯で軽量ジグ単を繊細に扱う場合をローギア、重いリグの遠投や強風下でライン管理する場合をハイギアと明確に選び分けている。",
+      "incorrect_boundary": "ローギアまたはハイギアの長所だけ、ノーマルギアの汎用性だけ、または二つの釣況の一方だけへ答える記事またはchunkは誤答とする。",
+      "author": "Codex"
+    }
+  ],
+  "approvals": {
+    "independent_review": {
+      "approved": true,
+      "reviewer": "ChatGPT",
+      "dataset_version": "acceptance-v1",
+      "dataset_sha256": "53fcf4215b234a12079655661d8d781ff232631fb18dd70a8f3a568627e84ae1"
+    },
+    "human_approval": {
+      "approved": true,
+      "approver": "Human",
+      "dataset_version": "acceptance-v1",
+      "dataset_sha256": "53fcf4215b234a12079655661d8d781ff232631fb18dd70a8f3a568627e84ae1"
+    }
+  }
+}

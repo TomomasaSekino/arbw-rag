@@ -1,0 +1,66 @@
+{
+  "evidence_type": "environment",
+  "run_id": "532414a1-53e4-44e8-9a1d-4dde71a55da6",
+  "target_git_commit": "47b2b327e890c251bff98eec90c1e0c69eb3eb5d",
+  "config_id": "chunk800-overlap0-limit5",
+  "captured_at": "2026-09-04T23:15:29.834560+00:00",
+  "execution_command": "/opt/arbw-poc/poc/scripts/collect_environment.py --output /opt/arbw-poc/run/environment.json --target-git-commit 47b2b327e890c251bff98eec90c1e0c69eb3eb5d --config-id chunk800-overlap0-limit5 --host-snapshot /opt/arbw-poc/host-snapshot.json",
+  "exit_code": 0,
+  "vm_state": {
+    "aixiac": "stopped",
+    "arbw-poc": "running",
+    "poc": "running_unchanged"
+  },
+  "lima_version": "2.2.0",
+  "asfnps_poc_comparison": {
+    "unchanged": true,
+    "baseline_sha256": "5713f3c8c06fcae32d13cd79fb83aca6bdecbbb3e347260ed63b303f61fa609f",
+    "current_sha256": "5713f3c8c06fcae32d13cd79fb83aca6bdecbbb3e347260ed63b303f61fa609f"
+  },
+  "luna_host_os": {
+    "product_name": "macOS",
+    "product_version": "12.7.6",
+    "build_version": "21H1320"
+  },
+  "host_measurement_captured_at": "2026-09-04T23:15:29.030075+00:00",
+  "host_resources": {
+    "cpu": {
+      "logical_count": 4,
+      "usage": "CPU usage: 0.0% user, 21.5% sys, 78.94% idle",
+      "load_average_1m": 2.63330078125,
+      "load_average_5m": 1.74609375,
+      "load_average_15m": 1.43115234375
+    },
+    "memory": {
+      "total_bytes": 8589934592,
+      "available_bytes": 3070664704
+    }
+  },
+  "lima_vm": {
+    "name": "arbw-poc",
+    "vcpus": 2,
+    "memory_bytes": 4294967296,
+    "disk_bytes": 42949672960,
+    "guest_os": "Ubuntu 26.04 LTS"
+  },
+  "python": {
+    "version": "3.14.4"
+  },
+  "postgresql": {
+    "version": "18.6 (Ubuntu 18.6-0ubuntu0.26.04.1)"
+  },
+  "pgvector": {
+    "version": "0.8.1"
+  },
+  "model": {
+    "model_id": "Qwen/Qwen3-Embedding-0.6B",
+    "model_revision": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+    "dimensions": 1024
+  },
+  "python_packages": {
+    "torch": "2.14.0+cpu",
+    "sentence-transformers": "5.7.0",
+    "psycopg": "3.3.5",
+    "pgvector": "0.5.0"
+  }
+}

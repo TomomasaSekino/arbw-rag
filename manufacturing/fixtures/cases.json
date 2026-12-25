@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "cases": [
+    {
+      "case_id": "sync-create",
+      "workflow": "WF-SYNC-01",
+      "scenario": "normal"
+    },
+    {
+      "case_id": "sync-duplicate",
+      "workflow": "WF-SYNC-01",
+      "scenario": "duplicate"
+    },
+    {
+      "case_id": "sync-rollback",
+      "workflow": "WF-SYNC-01",
+      "scenario": "rollback"
+    },
+    {
+      "case_id": "search-normal",
+      "workflow": "WF-SEARCH-01",
+      "scenario": "normal"
+    },
+    {
+      "case_id": "search-upstream-unavailable",
+      "workflow": "WF-SEARCH-01",
+      "scenario": "upstream_unavailable"
+    }
+  ]
+}

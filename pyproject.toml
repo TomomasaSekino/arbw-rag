@@ -1,0 +1,38 @@
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "arbw-poc"
+version = "0.1.0"
+description = "ARBW minimal retrieval PoC"
+requires-python = ">=3.11,<3.15"
+dependencies = [
+  "beautifulsoup4>=4.12,<5",
+  "fastapi>=0.116,<1",
+  "httpx>=0.28,<1",
+  "numpy>=2,<3",
+  "pgvector>=0.4,<1",
+  "psycopg[binary]>=3.2,<4",
+  "pydantic-settings>=2.10,<3",
+  "uvicorn>=0.35,<1",
+]
+
+[project.optional-dependencies]
+test = [
+  "PyYAML>=6,<7",
+  "pytest>=8.4,<9",
+  "pytest-asyncio>=1,<2",
+  "respx>=0.22,<1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["poc/arbw_poc"]
+
+[tool.pytest.ini_options]
+testpaths = ["poc/tests"]
+addopts = "-q"
+asyncio_mode = "auto"
+markers = [
+  "repository_only: requires the full repository checkout; excluded from PoC VM verification",
+]

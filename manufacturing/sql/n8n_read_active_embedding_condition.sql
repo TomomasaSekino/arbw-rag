@@ -1,0 +1,1 @@
+SELECT ec.condition_id::text AS condition_id,ec.provider_code,ec.model_id,ec.model_revision,ec.dimensions FROM (SELECT 1) ready LEFT JOIN LATERAL (SELECT * FROM arbw.embedding_condition WHERE lifecycle_state='ACTIVE') ec ON true;

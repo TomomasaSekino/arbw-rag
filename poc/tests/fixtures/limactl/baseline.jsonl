@@ -1,0 +1,3 @@
+{"name":"aixiac","status":"Stopped","cpus":2,"memory":4294967296,"disk":42949672960,"limaVersion":"2.2.0"}
+{"name":"poc","status":"Running","cpus":2,"memory":4294967296,"disk":42949672960,"limaVersion":"2.2.0"}
+{"name":"arbw-poc","status":"Stopped","cpus":2,"memory":4294967296,"disk":42949672960,"limaVersion":"2.2.0"}

@@ -1,0 +1,1653 @@
+{
+  "name": "ARBW",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 1 * * *"
+            }
+          ]
+        }
+      },
+      "name": "Daily 01:00 JST",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "arbw-sync",
+        "authentication": "headerAuth",
+        "responseMode": "lastNode",
+        "options": {},
+        "responseData": "allEntries"
+      },
+      "name": "ARBW Run Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ],
+      "webhookId": "arbw-arbw-sync",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "__ENV:ARBW_RUN_WEBHOOK_CREDENTIAL_ID__",
+          "name": "ARBW / Run Webhook"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Sites, run ids and settings for one sync. Add a site only here.\nconst SITES=[\n {siteId:'site-a.example',baseUrl:'https://site-a.example'},\n {siteId:'site-b.example',baseUrl:'https://site-b.example'}\n];\nconst config=__ARBW_SYNC_CONFIG__;\nconst trigger_type=$('Daily 01:00 JST').isExecuted?'scheduled':'manual';\nconst started_ms=Date.now();\nconst uuid=()=>'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,k=>{\n const n=Math.floor(Math.random()*16);return(k==='x'?n:(n&3)|8).toString(16);\n});\nconst seen=new Set();\nreturn SITES.map(s=>{\n if(seen.has(s.siteId)||!/^[a-z0-9.-]+$/.test(s.siteId)||!/^https:\\/\\/[a-z0-9.-]+$/.test(s.baseUrl))\n  throw Error('ARBW_SITE_CONFIG_INVALID');\n seen.add(s.siteId);\n return {json:{...s,execution_id:uuid(),trigger_type,started_ms,config}};\n});"
+      },
+      "name": "Sync sites",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {
+          "reset": false
+        }
+      },
+      "name": "Site Loop",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        440,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "-- One site's run: record the run and read every known article of the site (migration 0017).\nSELECT account_id, known\nFROM arbw.start_site_run($1::uuid, $2::text, $3::text);\n",
+        "options": {
+          "queryReplacement": "={{ [$json.execution_id, $json.trigger_type, $json.siteId] }}"
+        }
+      },
+      "name": "Start site run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        660,
+        200
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $('Site Loop').all(1)[0].json.baseUrl + '/wp-json/wp/v2/posts' }}",
+        "authentication": "none",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "status",
+              "value": "publish"
+            },
+            {
+              "name": "per_page",
+              "value": "100"
+            },
+            {
+              "name": "_fields",
+              "value": "id,modified_gmt"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "pagination": {
+            "pagination": {
+              "paginationMode": "updateAParameterInEachRequest",
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "page",
+                    "value": "={{ $pageCount + 1 }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ $response.statusCode !== 200 || !/^(?:0|[1-9][0-9]*)$/.test(String($response.headers['x-wp-totalpages'] ?? '')) || ($pageCount >= Math.max(1,Number($response.headers['x-wp-totalpages']))) }}",
+              "limitPagesFetched": true,
+              "maxRequests": 1000
+            }
+          },
+          "timeout": "__ARBW_IF01_TIMEOUT_MS__"
+        }
+      },
+      "name": "WP list",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        200
+      ],
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Compare the site's complete public list with the known articles.\n// An incomplete list never hides or updates anything.\nconst site=$('Site Loop').all(1)[0].json;\nlet known=$('Start site run').first(0).json.known;\nif(typeof known==='string')known=JSON.parse(known);\nconst pages=$input.all().map(x=>x.json);\nlet complete=true,diagnostic_code=null,posts=[];\ntry{\n if(!pages.length)throw Error('missing');\n let total=null,pageCount=null;const seen=new Set();\n for(let i=0;i<pages.length;i++){\n  const r=pages[i],h=r.headers||{};\n  const header=k=>h[k]??h[k.toLowerCase()]??h[k.toUpperCase()];\n  const expectedRaw=header('x-wp-total'),pagesRaw=header('x-wp-totalpages');\n  if(!/^(?:0|[1-9][0-9]*)$/.test(String(expectedRaw))||!/^(?:0|[1-9][0-9]*)$/.test(String(pagesRaw)))throw Error('headers');\n  const expected=Number(expectedRaw),p=Number(pagesRaw),count=Math.max(1,p);\n  if(p===0&&expected!==0)throw Error('page');\n  if(r.statusCode!==200||!Array.isArray(r.body)||(total!==null&&(total!==expected||pageCount!==count))||\n   r.body.length>100||(i<count-1&&r.body.length!==100))throw Error('page');\n  total=expected;pageCount=count;\n  for(const x of r.body){\n   if(!x||!Number.isSafeInteger(x.id)||x.id<1||seen.has(x.id)||typeof x.modified_gmt!=='string'||\n    !/^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d$/.test(x.modified_gmt)||Number.isNaN(Date.parse(x.modified_gmt+'Z')))throw Error('row');\n   seen.add(x.id);posts.push({id:String(x.id),modified_gmt:x.modified_gmt});\n  }\n }\n if(pages.length!==pageCount||posts.length!==total)throw Error('total');\n if(!Array.isArray(known))throw Error('known');\n}catch(e){\n const reasons={missing:'MISSING_PAGE',headers:'HEADERS_INVALID',page:'PAGE_INVALID',row:'ROW_INVALID',total:'TOTAL_MISMATCH',known:'KNOWN_INVALID'};\n complete=false;posts=[];diagnostic_code='ARBW_INVENTORY_'+(reasons[e?.message]||'INCOMPLETE');\n}\nconst old=new Map((complete?known:[]).map(x=>[x.wp_post_id,x]));\nlet candidates=[];\nfor(const p of posts){\n const k=old.get(p.id);old.delete(p.id);\n if(!k||k.suppressed||!k.content_sha256||k.modified_gmt!==p.modified_gmt)\n  candidates.push({wp_post_id:p.id,known_sha:k?.content_sha256||null});\n}\nconst missing=[...old.values()].filter(x=>!x.suppressed).map(x=>x.wp_post_id);\ncandidates.sort((a,b)=>BigInt(a.wp_post_id)<BigInt(b.wp_post_id)?-1:1);\n// The candidate limit is shared by all sites of this run; earlier sites use it first.\nconst iteration=$('Site Loop').context.currentRunIndex;\nif(!Number.isSafeInteger(iteration)||iteration<0)throw Error('ARBW_SITE_ITERATION_INVALID');\nlet used=0;\nfor(let i=0;i<iteration;i++)used+=$('Summarize site').all(0,i)[0].json.target_count;\nconst remaining=Math.max(0,site.config.candidate_limit-used);\nconst backlog=Math.max(0,candidates.length-remaining);\ncandidates=candidates.slice(0,remaining);\nconst common={execution_id:site.execution_id,complete,diagnostic_code,missing,backlog,target_count:candidates.length};\nif(!candidates.length)return [{json:{...common,wp_post_id:null,known_sha:null}}];\nreturn candidates.map(c=>({json:{...common,...c}}));"
+      },
+      "name": "Plan site",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {
+          "reset": "={{ $prevNode.name === 'Plan site' }}"
+        }
+      },
+      "name": "Article Loop",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1320,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Decide whether to fetch the next article: skip the empty marker, and defer\n// inside an ASFNPS posting window (JST 07:20-07:35 / 12:20-12:35 / 19:20-19:35),\n// when the article's time budget would run into the next window, or past the\n// manual run limit.\nconst c=$input.first().json;\nconst site=$('Site Loop').all(1)[0].json;\nconst config=site.config;\nif(c.wp_post_id===null)\n return [{json:{wp_post_id:null,fetch:false,outcome_code:c.complete?'EMPTY':'ERROR',error:c.diagnostic_code}}];\nconst now=Date.now();\nconst JST=9*3600*1000,DAY=24*3600*1000;\nconst WINDOW_MS=15*60000;\nconst dayStart=Math.floor((now+JST)/DAY)*DAY-JST;\nlet deadline=Infinity,inWindow=false;\nfor(const t of config.asfnps_blackout_starts_jst){\n const [h,m]=t.split(':').map(Number);\n let start=dayStart+(h*60+m)*60000;\n if(start<=now&&now<start+WINDOW_MS)inWindow=true;\n if(start<=now)start+=DAY;\n deadline=Math.min(deadline,start);\n}\nif(site.trigger_type==='manual')deadline=Math.min(deadline,site.started_ms+config.manual_max_run_ms);\nif(inWindow||now+config.article_time_budget_ms>deadline)\n return [{json:{wp_post_id:c.wp_post_id,fetch:false,outcome_code:'DEFERRED'}}];\nreturn [{json:{wp_post_id:c.wp_post_id,known_sha:c.known_sha,fetch:true,\n url:site.baseUrl+'/wp-json/wp/v2/posts/'+encodeURIComponent(c.wp_post_id)}}];"
+      },
+      "name": "Article gate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "Fetch article?",
+              "leftValue": "={{ $json.fetch }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Fetch article?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $json.url }}",
+        "authentication": "none",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "timeout": "__ARBW_IF02_TIMEOUT_MS__"
+        }
+      },
+      "name": "WP article",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        200
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Check the WordPress article, turn its HTML into text chunks and prepare the\n// embedding request. The body hash decides whether embedding is needed.\nconst r=$input.first().json;\nconst gate=$('Article gate').first(0).json;\nconst site=$('Site Loop').all(1)[0].json;\nconst model=__ARBW_MODEL_SELECTION__;\nconst fail=code=>{throw Error(code);};\nif(!r||r.statusCode!==200||!r.body||typeof r.body!=='object')fail('ARBW_ARTICLE_READ_FAILED');\nconst p=r.body;\nconst stamp=v=>{\n if(typeof v!=='string'||!/^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d$/.test(v)||Number.isNaN(Date.parse(v+'Z')))fail('ARBW_ARTICLE_INVALID');\n return v;\n};\nif(String(p.id)!==gate.wp_post_id||p.type!=='post'||p.status!=='publish'||!p.title||!p.content||\n typeof p.title.rendered!=='string'||typeof p.content.rendered!=='string'||\n typeof p.link!=='string'||!/^https?:\\/\\/[^ /@?#]+/.test(p.link)||\n !Array.isArray(p.categories)||!Array.isArray(p.tags))fail('ARBW_ARTICLE_INVALID');\nconst terms=a=>a.map(v=>{if(!Number.isSafeInteger(v)||v<=0)fail('ARBW_ARTICLE_INVALID');return String(v);});\nconst html=p.content.rendered;\nif(!html.trim())fail('ARBW_ARTICLE_BODY_EMPTY');\n// Dependency-free HTML to text; script/style/noscript are not article text.\nconst entities={amp:'&',lt:'<',gt:'>',quot:'\"',apos:\"'\",nbsp:' ',ndash:'–',mdash:'—'};\nconst text=html.replace(/<!--[\\s\\S]*?-->/g,'')\n .replace(/<(script|style|noscript)\\b[^>]*>[\\s\\S]*?<\\/\\1\\s*>/gi,'')\n .replace(/<\\/?([A-Za-z][\\w:-]*)(?:\\s+[^<>]*?)?\\s*\\/?>/g,(_full,name)=>{\n  if(/^(?:p|div|section|h[1-6]|li|br|hr|tr|table|figure|blockquote|pre)$/i.test(name))return '\\n';\n  if(/^(?:td|th)$/i.test(name))return ' ';\n  return '';\n })\n .replace(/<|>/g,()=>fail('ARBW_ARTICLE_HTML_MALFORMED'))\n .replace(/&(#(?:x[0-9a-f]+|\\d+)|[A-Za-z][A-Za-z0-9]*);/gi,(_m,key)=>{\n  if(key[0]==='#'){const hex=key[1]?.toLowerCase()==='x';const cp=parseInt(key.slice(hex?2:1),hex?16:10);\n   if(!Number.isSafeInteger(cp)||cp<1||cp>0x10ffff||(cp>=0xd800&&cp<=0xdfff))fail('ARBW_ARTICLE_ENTITY_INVALID');\n   return String.fromCodePoint(cp);}\n  if(!(key in entities))fail('ARBW_ARTICLE_ENTITY_UNSUPPORTED');\n  return entities[key];\n })\n .replace(/\\r\\n?/g,'\\n').replace(/[ \\t]{2,}/g,' ').replace(/[ \\t]*\\n[ \\t]*/g,'\\n').replace(/\\n{3,}/g,'\\n\\n').trim();\nconst points=Array.from(text);\nif(!points.length)fail('ARBW_ARTICLE_TEXT_EMPTY');\nconst {chunk_size:size,chunk_overlap:overlap,max_chunks:maxChunks}=site.config;\nconst chunks=[];\nfor(let start=0;;){\n const end=Math.min(start+size,points.length);\n chunks.push({chunk_index:chunks.length,start_offset:start,end_offset:end,chunk_text:points.slice(start,end).join('')});\n if(chunks.length>maxChunks)fail('ARBW_ARTICLE_TOO_MANY_CHUNKS');\n if(end===points.length)break;\n start=end-overlap;\n}\n// SHA-256 of the UTF-8 body (Code nodes cannot load the crypto module).\nfunction sha256(s){\n const b=unescape(encodeURIComponent(s)),K=[],H=[1779033703,3144134277,1013904242,2773480762,1359893119,2600822924,528734635,1541459225];\n for(let i=0,n=2;i<64;n++){let prime=true;for(let d=2;d*d<=n;d++)if(n%d===0){prime=false;break;}\n  if(prime)K[i++]=(Math.pow(n,1/3)%1)*4294967296|0;}\n const w=[],l=b.length*8;\n for(let i=0;i<b.length;i++)w[i>>2]|=b.charCodeAt(i)<<(24-(i%4)*8);\n w[l>>5]|=0x80<<(24-l%32);w[((l+64>>9)<<4)+15]=l;\n const rot=(x,n)=>(x>>>n)|(x<<(32-n));\n for(let j=0;j<w.length;j+=16){\n  const W=w.slice(j,j+16);const h=H.slice();\n  for(let i=0;i<64;i++){\n   if(i>=16){const a=W[i-15],c=W[i-2];\n    W[i]=((W[i-16]|0)+(rot(a,7)^rot(a,18)^(a>>>3))+(W[i-7]|0)+(rot(c,17)^rot(c,19)^(c>>>10)))|0;}\n   const t1=h[7]+(rot(h[4],6)^rot(h[4],11)^rot(h[4],25))+((h[4]&h[5])^(~h[4]&h[6]))+K[i]+(W[i]|0);\n   const t2=(rot(h[0],2)^rot(h[0],13)^rot(h[0],22))+((h[0]&h[1])^(h[0]&h[2])^(h[1]&h[2]));\n   h.unshift((t1+t2)|0);h.pop();h[4]=(h[4]+t1)|0;\n  }\n  for(let i=0;i<8;i++)H[i]=(H[i]+h[i])|0;\n }\n return H.map(x=>(x>>>0).toString(16).padStart(8,'0')).join('');\n}\nif(!model.approved||model.provider!=='voyage'||model.dimensions!==1024)fail('ARBW_EMBEDDING_MODEL_INVALID');\nreturn [{json:{\n wp_post_id:gate.wp_post_id,known_sha:gate.known_sha,content_sha256:sha256(html),\n model:{provider:model.provider,model:model.model,revision:model.revision},\n article:{title:p.title.rendered,url:p.link,modified_gmt:stamp(p.modified_gmt),\n  date_gmt:p.date_gmt===null?null:stamp(p.date_gmt),\n  category_ids:terms(p.categories),tag_ids:terms(p.tags),raw_body:html,normalized_text:text},\n chunks,\n requestBody:{model:model.model,input:chunks.map(x=>x.chunk_text),input_type:'document',output_dimension:1024,truncation:false}\n}}];"
+      },
+      "name": "Build article",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        200
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "Body changed?",
+              "leftValue": "={{ $json.content_sha256 !== $json.known_sha }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Body changed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2420,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "__ARBW_EMBEDDING_ENDPOINT__",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "contentType": "json",
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.requestBody) }}",
+        "options": {
+          "timeout": "__ARBW_IF03_TIMEOUT_MS__",
+          "response": {
+            "response": {
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "name": "Embedding",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2640,
+        100
+      ],
+      "onError": "continueErrorOutput",
+      "retryOnFail": true,
+      "maxTries": "__ARBW_IF03_MAX_TRIES__",
+      "waitBetweenTries": "__ARBW_IF03_RETRY_DELAY_MS__"
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "-- Save one article in one transaction (migration 0017). JSON null chunks/embeddings = body unchanged.\nSELECT wp_post_id, outcome_code, generation_id\nFROM arbw.save_article_generation($1::uuid, $2::bigint, $3::bigint, $4::jsonb, $5::jsonb, $6::jsonb, $7::jsonb);\n",
+        "options": {
+          "queryReplacement": "={{ [$('Site Loop').all(1)[0].json.execution_id, $('Start site run').first(0).json.account_id, $('Build article').item.json.wp_post_id, JSON.stringify($('Build article').item.json.article), $('Build article').item.json.content_sha256 === $('Build article').item.json.known_sha ? 'null' : JSON.stringify($('Build article').item.json.chunks), $('Build article').item.json.content_sha256 === $('Build article').item.json.known_sha ? 'null' : JSON.stringify($json.data ?? null), JSON.stringify($('Build article').item.json.model)] }}"
+        }
+      },
+      "name": "Save article",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        2860,
+        200
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// One result per article, whether it was saved, skipped or failed.\n// Only fixed ARBW_* codes are kept from errors; messages are not copied.\nconst x=$input.first().json||{};\nconst c=$('Article Loop').all(1)[0].json;\nconst ok=['UPDATED','UNCHANGED','EMPTY','DEFERRED'];\nif(ok.includes(x.outcome_code))return [{json:{wp_post_id:c.wp_post_id,outcome_code:x.outcome_code}}];\nconst message=String(x.error?.message??x.error??'');\nconst code=(message.match(/ARBW_[A-Z0-9_]+/)||['ARBW_ARTICLE_FAILED'])[0];\nreturn [{json:{wp_post_id:c.wp_post_id,outcome_code:'ERROR',error:code}}];"
+      },
+      "name": "Article result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3080,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Count one site's results. A failed start reaches here directly.\nconst site=$('Site Loop').all(1)[0].json;\nconst base={execution_id:site.execution_id,siteId:site.siteId,account_id:null,missing:[],\n target_count:0,updated_count:0,error_count:1,skipped_count:0,success_count:0,result_code:'FAILURE'};\nif($prevNode.name==='Start site run')return [{json:base}];\nconst plan=$('Plan site').first(0).json;\nconst rows=$input.all().map(x=>x.json);\nconst n=code=>rows.filter(x=>x.outcome_code===code).length;\nconst error=n('ERROR')+(rows.length===Math.max(1,plan.target_count)?0:1);\nconst deferred=n('DEFERRED');\nreturn [{json:{...base,account_id:$('Start site run').first(0).json.account_id,\n missing:plan.complete?plan.missing:[],target_count:plan.target_count,\n updated_count:n('UPDATED'),error_count:error,skipped_count:deferred,\n success_count:n('UPDATED')+n('UNCHANGED'),\n result_code:error?'FAILURE':(deferred||plan.backlog)?'PARTIAL_FAILURE':'SUCCESS'}}];"
+      },
+      "name": "Summarize site",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "-- Hide articles missing from the complete public list, then finish the run (migration 0017).\nSELECT execution_id, result_code, excluded_count\nFROM arbw.finish_site_run($1::uuid, $2::bigint, $3::jsonb, $4::text, $5::integer, $6::integer, $7::integer, $8::integer);\n",
+        "options": {
+          "queryReplacement": "={{ [$json.execution_id, $json.account_id, JSON.stringify($json.missing), $json.result_code, $json.target_count, $json.updated_count, $json.error_count, $json.skipped_count] }}"
+        }
+      },
+      "name": "Finish site run",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Return one summary for the whole sync after every site has finished.\nconst sites=$('Sync sites').all(0).map(x=>x.json);\nconst reports=sites.map((s,i)=>{\n const r=$('Summarize site').all(0,i)[0]?.json,f=$('Finish site run').all(0,i)[0]?.json;\n if(!r||!f||r.siteId!==s.siteId||f.execution_id!==r.execution_id||f.result_code!==r.result_code)\n  throw Error('ARBW_SYNC_FINALIZATION_INVALID');\n return r;\n});\nconst sum=k=>reports.reduce((n,r)=>n+r[k],0);\nreturn [{json:{processed_count:sum('target_count'),success_count:sum('success_count'),\n failure_count:sum('error_count'),execution_id:reports.map(r=>r.execution_id)}}];"
+      },
+      "name": "Sync done",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "arbw-migrate",
+        "authentication": "headerAuth",
+        "responseMode": "lastNode",
+        "options": {},
+        "responseData": "allEntries"
+      },
+      "name": "Migrate Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        700
+      ],
+      "webhookId": "arbw-arbw-migrate",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "__ENV:ARBW_RUN_WEBHOOK_CREDENTIAL_ID__",
+          "name": "ARBW / Run Webhook"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// The deploy script embeds the reviewed migration SQL. The request body is never used.\nconst selection=__ARBW_MODEL_SELECTION__;\nconst migrations=__ARBW_MIGRATION_PAYLOAD__;\nif(!selection.approved||selection.dimensions!==1024||!selection.provider||!selection.model||!selection.revision)\n throw Error('ARBW_EMBEDDING_MODEL_APPROVAL_REQUIRED');\nif(!Array.isArray(migrations)||!migrations.length||migrations.some((x,i)=>x.order!==i+1||\n typeof x.id!=='string'||typeof x.sql!=='string'||!x.sql||typeof x.check_sql!=='string'))\n throw Error('ARBW_MIGRATION_RENDER_INVALID');\n// The Postgres node (v2.5) passes the query through String.replace, so $ is escaped here.\nreturn migrations.map(m=>({json:{...m,run_id:String($execution.id),\n sql_for_postgres:m.sql.split('$').join('$$'),\n check_sql_for_postgres:m.check_sql.split('$').join('$$'),\n condition_sql_for_postgres:m.condition_sql.split('$').join('$$')}}));"
+      },
+      "name": "Load reviewed migrations",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {
+          "reset": false
+        }
+      },
+      "name": "Migration loop",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        440,
+        700
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "={{ $json['check_sql_for_postgres'] }}",
+        "options": {}
+      },
+      "name": "Check migration applied",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        660,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "={{ $json.applied ? 'SELECT true AS applied;' : $('Migration loop').item.json.sql_for_postgres }}",
+        "options": {}
+      },
+      "name": "Apply migration",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        880,
+        800
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "={{ $('Load reviewed migrations').first(0).json.condition_sql_for_postgres }}",
+        "options": {}
+      },
+      "name": "Register embedding condition",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        660,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Report which migrations were applied or skipped, and the ACTIVE model.\nconst loaded=$('Load reviewed migrations').all(0).map(i=>i.json);\nconst records=loaded.map((m,i)=>{\n const rows=$('Check migration applied').all(0,i).map(x=>x.json);\n if(rows.length!==1||typeof rows[0].applied!=='boolean')throw Error('ARBW_MIGRATION_RESULT_INCOMPLETE');\n return {migration_id:m.id,result:rows[0].applied?'skipped':'applied'};\n});\nconst condition=$input.first().json;\nif(!condition||condition.lifecycle_state!=='ACTIVE'||condition.dimensions!==1024)\n throw Error('ARBW_EMBEDDING_CONDITION_INVALID');\nreturn [{json:{applied:records.filter(x=>x.result==='applied').map(x=>x.migration_id),\n skipped:records.filter(x=>x.result==='skipped').map(x=>x.migration_id),\n model:condition.model_id,execution_id:loaded[0].run_id}}];"
+      },
+      "name": "Migration result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        600
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "v1/knowledge/search",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "Search Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        1100
+      ],
+      "webhookId": "arbw-v1-knowledge-search",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "__ARBW_SEARCH_CALLER_CREDENTIAL_ID__",
+          "name": "ARBW / Search Caller"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Search request check (CT-11, IF-04). The Webhook's Header Auth is the only gate.\n// Settings are embedded by the deploy script.\nconst SEARCH_CONFIG=__ARBW_SEARCH_CONFIG__;\nconst MODEL_SELECTION=__ARBW_MODEL_SELECTION__;\nconst item=$input.first().json;\nconst h=item.headers||{};\nconst uuid=()=>'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g,c=>{const r=Math.floor(Math.random()*16);return (c==='x'?r:(r&3|8)).toString(16);});\nconst supplied=h['x-request-id']||h['X-Request-ID'];\nconst request_id=typeof supplied==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(supplied)?supplied:uuid();\nconst contentType=String(h['content-type']||h['Content-Type']||'').split(';')[0].trim().toLowerCase();\nlet body=item.body,malformed=false;\nif(typeof body==='string'){try{body=JSON.parse(body);}catch{body=null;malformed=true;}}\nconst has=k=>Object.prototype.hasOwnProperty.call(body,k);\nlet error_id=null,http_status=400,limit=SEARCH_CONFIG.limit;\nif(contentType!=='application/json'){error_id='IERR-03';http_status=415;}\nelse if(malformed||!body||typeof body!=='object'||Array.isArray(body)||has('filters')||has('vector')||typeof body.query!=='string'||!body.query.trim())error_id='IERR-03';\nelse if(has('limit')&&(!Number.isInteger(body.limit)||body.limit<1))error_id='IERR-03';\nelse if(has('limit'))limit=Math.min(body.limit,SEARCH_CONFIG.limit);\nif(!MODEL_SELECTION.approved||MODEL_SELECTION.dimensions!==1024){error_id='IERR-07';http_status=503;}\nreturn [{json:{ok:!error_id,error_id,http_status,request_id,query:error_id?null:body.query.trim(),limit,\n model:MODEL_SELECTION.model,provider:MODEL_SELECTION.provider,revision:MODEL_SELECTION.revision}}];"
+      },
+      "name": "Validate search",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        1100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "Search valid?",
+              "leftValue": "={{ $json.ok }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Search valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        1100
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "__ARBW_SEARCH_ENDPOINT__",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({model:$json.model,input:[$json.query],input_type:'query',output_dimension:1024}) }}",
+        "options": {
+          "timeout": "__ARBW_SEARCH_TIMEOUT_MS__"
+        }
+      },
+      "name": "Query embedding",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        1000
+      ],
+      "onError": "continueErrorOutput",
+      "retryOnFail": false,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "__ARBW_VOYAGE_CREDENTIAL_ID__",
+          "name": "ARBW / Voyage"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "-- Exact search over the ACTIVE embedding condition of the approved model.\n-- ready=false when that condition is missing or the query vector is not usable\n-- (wrong length, a non-number, a non-finite value or all zeros: migration 0017).\nWITH c AS (\n  SELECT condition_id, dimensions FROM arbw.embedding_condition\n  WHERE lifecycle_state='ACTIVE' AND provider_code=$3::text\n    AND model_id=$4::text AND model_revision=$5::text\n), ready AS (\n  SELECT c.condition_id, $1::text::jsonb AS j FROM c\n  WHERE arbw.is_usable_vector($1::text::jsonb, c.dimensions)\n), q AS (\n  SELECT (j::text)::public.vector AS v FROM ready\n), eligible AS MATERIALIZED (\n  SELECT a.wp_post_id, a.account_id, ch.chunk_index, ch.chunk_text, gm.title, gm.source_url,\n         gm.wp_modified_at, gm.category_ids, gm.tag_ids, ce.embedding\n  FROM ready\n  JOIN arbw.chunk_embedding AS ce ON ce.condition_id=ready.condition_id\n  JOIN arbw.chunk AS ch ON ch.chunk_id=ce.chunk_id\n  JOIN arbw.article AS a ON a.current_generation_id=ch.generation_id\n  JOIN arbw.generation AS g ON g.generation_id=a.current_generation_id\n  JOIN arbw.generation_metadata AS gm ON gm.generation_id=g.generation_id\n  WHERE g.published_at IS NOT NULL\n    AND NOT EXISTS (SELECT 1 FROM arbw.search_suppression s WHERE s.article_id=a.article_id)\n), hits AS (\n  SELECT e.*, e.embedding <=> q.v AS distance FROM eligible e, q\n  ORDER BY distance, wp_post_id, chunk_index, account_id\n  LIMIT LEAST($2::int,5)\n)\nSELECT EXISTS (SELECT 1 FROM ready) AS ready,\n       COALESCE((SELECT jsonb_agg(jsonb_build_object(\n         'article_id', wp_post_id::text, 'chunk_index', chunk_index, 'text', chunk_text,\n         'title', title, 'url', source_url,\n         'wp_modified_at', to_char(wp_modified_at AT TIME ZONE 'UTC','YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"'),\n         'categories', category_ids, 'tags', tag_ids)\n         ORDER BY distance, wp_post_id, chunk_index, account_id) FROM hits), '[]'::jsonb) AS results;\n",
+        "options": {
+          "queryReplacement": "={{ [Array.isArray($json.data) && $json.data.length === 1 ? JSON.stringify($json.data[0].embedding ?? null) : 'null', $('Validate search').first(0).json.limit, $('Validate search').first(0).json.provider, $('Validate search').first(0).json.model, $('Validate search').first(0).json.revision] }}"
+        }
+      },
+      "name": "Exact search",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        880,
+        1000
+      ],
+      "onError": "continueErrorOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Build the search response (CT-13, CT-14). Never return scores, internal ids,\n// exception messages, the query or vectors.\nconst req=$('Validate search').first(0).json;\nconst row=$input.first()?.json||{};\nconst fail=(code,status)=>[{json:{status,response:{request_id:req.request_id,error:{code}}}}];\nif(!req.ok)return fail(req.error_id,req.error_id==='IERR-03'?(req.http_status===415?415:400):503);\nif($prevNode.name==='Query embedding')return fail('IERR-07',503);\nif(row.error!==undefined){\n const timeout=/timeout|57014/i.test(String(row.error?.message??row.error));\n return fail(timeout?'IERR-05':'IERR-04',timeout?503:500);\n}\nif(row.ready!==true)return fail('IERR-07',503);\nconst items=Array.isArray(row.results)?row.results:null;\nif(!items||items.length>req.limit||items.length>5)return fail('IERR-04',500);\nconst results=items.map((x,i)=>({rank:i+1,article_id:String(x.article_id),chunk_index:Number(x.chunk_index),\n content:String(x.text),title:String(x.title),url:String(x.url),wp_modified_at:String(x.wp_modified_at),\n categories:Array.isArray(x.categories)?x.categories.map(Number):[],tags:Array.isArray(x.tags)?x.tags.map(Number):[]}));\nif(results.some(x=>!Number.isInteger(x.chunk_index)||x.chunk_index<0||\n x.categories.some(v=>!Number.isInteger(v)||v<0)||x.tags.some(v=>!Number.isInteger(v)||v<0)))return fail('IERR-04',500);\nreturn [{json:{status:200,response:{request_id:req.request_id,result_count:results.length,results}}}];"
+      },
+      "name": "Search response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        1100
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json.response }}",
+        "options": {
+          "responseCode": "={{ $json.status }}"
+        }
+      },
+      "name": "Respond",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1320,
+        1200
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "v1/knowledge/articles",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "Article list Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        1400
+      ],
+      "webhookId": "arbw-v1-knowledge-articles",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "__ARBW_SEARCH_CALLER_CREDENTIAL_ID__",
+          "name": "ARBW / Search Caller"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "v1/knowledge/articles/body",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "name": "Article body Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        1600
+      ],
+      "webhookId": "arbw-v1-knowledge-articles-body",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "__ARBW_SEARCH_CALLER_CREDENTIAL_ID__",
+          "name": "ARBW / Search Caller"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "inputSource": "passthrough"
+      },
+      "name": "Article sub-workflow",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        1800
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// A03 article list / A04 article body request, from a Webhook or from a\n// sub-workflow call ({operation:'article_list'} or {operation:'article_body',site_id,wp_post_id}).\nconst fromList=$('Article list Webhook').isExecuted,fromBody=$('Article body Webhook').isExecuted;\nlet operation,contentType,body;\nif(fromList||fromBody){\n const item=$input.first().json;\n operation=fromList?'article_list':'article_body';\n contentType=String(item.headers?.['content-type']||'').split(';')[0].trim().toLowerCase();\n body=item.body;\n if(typeof body==='string'){try{body=JSON.parse(body);}catch{body=null;}}\n}else{\n const items=$input.all();\n const input=items.length===1?items[0].json:null;\n operation=input?.operation;\n contentType='application/json';\n if(input&&typeof input==='object'){const {operation:_op,...rest}=input;body=rest;}else body=null;\n}\nconst reject=(status,code)=>[{json:{ok:false,operation:'none',site_id:'',wp_post_id:'0',status,response:{error:{code}}}}];\nif(contentType!=='application/json')return reject(415,'UNSUPPORTED_MEDIA_TYPE');\nif(body===null||typeof body!=='object'||Array.isArray(body))return reject(400,'INVALID_REQUEST');\nif(operation==='article_list'){\n if(Object.keys(body).length!==0)return reject(400,'INVALID_REQUEST');\n return [{json:{ok:true,operation,site_id:'',wp_post_id:'0'}}];\n}\nif(operation!=='article_body')return reject(400,'INVALID_REQUEST');\nconst id=body.wp_post_id;\nconst textId=typeof id==='number'&&Number.isSafeInteger(id)?String(id):typeof id==='string'?id:'';\nif(Object.keys(body).sort().join(',')!=='site_id,wp_post_id'||typeof body.site_id!=='string'||!body.site_id.trim()||\n body.site_id.length>253||!/^[1-9][0-9]{0,18}$/.test(textId)||BigInt(textId)>9223372036854775807n)\n return reject(400,'INVALID_REQUEST');\nreturn [{json:{ok:true,operation,site_id:body.site_id,wp_post_id:textId}}];"
+      },
+      "name": "Article request",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        1600
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "-- A03 article list and A04 article body from the published views; always one row.\nSELECT l.articles, b.title, b.url, b.wp_modified_at, b.body, b.content_sha256\nFROM (\n  SELECT CASE WHEN $1::text='article_list' THEN (\n    SELECT COALESCE(jsonb_agg(jsonb_build_object(\n      'site_id',site_id,'wp_post_id',wp_post_id::text,'title',title,'url',url,\n      'keyword',keyword,'keyword_source',keyword_source,'keyword_evidence',keyword_evidence)\n      ORDER BY site_id,wp_post_id),'[]'::jsonb)\n    FROM arbw.published_article_list) END AS articles\n) AS l\nLEFT JOIN arbw.published_article_body AS b\n  ON $1::text='article_body' AND b.site_id=$2::text AND b.wp_post_id=$3::bigint;\n",
+        "options": {
+          "queryReplacement": "={{ [$json.operation, $json.site_id, $json.wp_post_id] }}"
+        }
+      },
+      "name": "Read articles",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        440,
+        1600
+      ],
+      "onError": "continueErrorOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Response for the article list (A03) and article body (A04).\nconst req=$('Article request').first(0).json;\nconst row=$input.first()?.json||{};\nif(!req.ok)return [{json:{status:req.status,response:req.response}}];\nconst internal=[{json:{status:500,response:{error:{code:'INTERNAL_ERROR'}}}}];\nif(row.error!==undefined||$input.all().length!==1)return internal;\nif(req.operation==='article_list'){\n if(!Array.isArray(row.articles))return internal;\n return [{json:{status:200,response:{result_count:row.articles.length,results:row.articles}}}];\n}\nif(row.title==null)return [{json:{status:404,response:{error:{code:'ARTICLE_NOT_FOUND'}}}}];\nif(typeof row.body!=='string'||typeof row.content_sha256!=='string')return internal;\nreturn [{json:{status:200,response:{title:row.title,url:row.url,wp_modified_at:row.wp_modified_at,\n body:row.body,content_sha256:row.content_sha256}}}];"
+      },
+      "name": "Article response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        1600
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "combinator": "and",
+          "conditions": [
+            {
+              "id": "Webhook call?",
+              "leftValue": "={{ $('Article list Webhook').isExecuted || $('Article body Webhook').isExecuted }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Webhook call?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        1600
+      ]
+    },
+    {
+      "parameters": {},
+      "name": "Return article result",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1100,
+        1800
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "arbw-keyword-worker",
+        "authentication": "headerAuth",
+        "responseMode": "lastNode",
+        "options": {},
+        "responseData": "allEntries"
+      },
+      "name": "Keyword Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        2100
+      ],
+      "webhookId": "arbw-arbw-keyword-worker",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "__ENV:ARBW_RUN_WEBHOOK_CREDENTIAL_ID__",
+          "name": "ARBW / Run Webhook"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const b=$input.first().json.body;\nif(!b||typeof b!=='object'||Array.isArray(b))throw Error('A02_BAD_REQUEST');\nconst op=b.op;\nif(!['queue','count','generate','insert'].includes(op))throw Error('A02_BAD_OPERATION');\nif(['count','generate'].includes(op)&&(typeof b.prompt!=='string'||!b.prompt.length||b.prompt.length>120000))throw Error('A02_BAD_PROMPT');\nif(op==='insert'){\n const p=b.payload;\n if(!p||typeof p!=='object'||!['site-a.example','site-b.example'].includes(p.site_id)||typeof p.wp_post_id!=='string'||! /^[1-9][0-9]{0,18}$/.test(p.wp_post_id)||BigInt(p.wp_post_id)>9223372036854775807n||typeof p.keyword!=='string'||!p.keyword.trim()||p.keyword.length>500||!['shaman_queue','kw_file_llm','llm'].includes(p.source)||!p.evidence||typeof p.evidence!=='object'||Array.isArray(p.evidence))throw Error('A02_BAD_INSERT');\n if(p.source!=='shaman_queue'&&(!p.content_sha256||! /^[0-9a-f]{64}$/.test(p.content_sha256)))throw Error('A02_BAD_HASH');\n}\nreturn [{json:{op,prompt:b.prompt,payload:b.payload}}];"
+      },
+      "name": "Validate operation",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        2100
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.op }}",
+                    "rightValue": "queue",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "queue"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.op }}",
+                    "rightValue": "count",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "count"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.op }}",
+                    "rightValue": "generate",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "generate"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "combinator": "and",
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.op }}",
+                    "rightValue": "insert",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ]
+              },
+              "renameOutput": true,
+              "outputKey": "insert"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Keyword route",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        440,
+        2100
+      ]
+    },
+    {
+      "parameters": {
+        "authentication": "serviceAccount",
+        "resource": "sheet",
+        "operation": "read",
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_SPREADSHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "記事キュー",
+          "mode": "name"
+        },
+        "options": {
+          "dataLocationOnSheet": {
+            "values": {
+              "rangeDefinition": "specifyRange",
+              "headerRow": 3,
+              "firstDataRow": 4
+            }
+          }
+        }
+      },
+      "name": "Read SHAMAN queue",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        660,
+        2000
+      ],
+      "credentials": {
+        "googleApi": {
+          "name": "Google / Sheets",
+          "id": "__ARBW_GOOGLE_SHEETS_CREDENTIAL_ID__"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows=$input.all().map(x=>x.json).filter(x=>Object.keys(x).length);\nconst out=[];\nfor(const r of rows){const v={};for(const [k,x] of Object.entries(r))v[k.split('\\n')[0].trim()]=x;\n if(String(v.STATUS||'').trim()==='完了'&&String(v.WP_POST_ID||'').trim())out.push({site_id:String(v.SITE_ID||'').trim(),wp_post_id:String(v.WP_POST_ID).trim(),keyword:String(v.KEYWORD||'').trim(),row_number:r.row_number??null});\n}\nif(!rows.length||!out.length)throw Error('A02_QUEUE_EMPTY');\nreturn [{json:{rows:out}}];"
+      },
+      "name": "Normalize queue",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        2000
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:countTokens",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({contents:[{role:'user',parts:[{text:$json.prompt}]}]}) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "name": "Gemini countTokens",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        2150
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "name": "Gemini API",
+          "id": "__ARBW_GEMINI_CREDENTIAL_ID__"
+        }
+      },
+      "retryOnFail": false
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googlePalmApi",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({contents:[{role:'user',parts:[{text:$json.prompt}]}],generationConfig:{responseMimeType:'application/json',maxOutputTokens:2048,temperature:0} }) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "name": "Gemini generateContent",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        2300
+      ],
+      "credentials": {
+        "googlePalmApi": {
+          "name": "Gemini API",
+          "id": "__ARBW_GEMINI_CREDENTIAL_ID__"
+        }
+      },
+      "retryOnFail": false
+    },
+    {
+      "parameters": {
+        "resource": "database",
+        "operation": "executeQuery",
+        "query": "WITH req AS (SELECT $1::jsonb AS j),\nins AS (\n  INSERT INTO arbw.article_keyword(article_id,keyword,source,evidence)\n  SELECT a.article_id,r.j->>'keyword',r.j->>'source',r.j->'evidence'\n  FROM req r\n  JOIN arbw.account ac ON ac.site_id=r.j->>'site_id'\n  JOIN arbw.article a ON a.account_id=ac.account_id AND a.wp_post_id=(r.j->>'wp_post_id')::bigint\n  JOIN arbw.generation g ON g.generation_id=a.current_generation_id AND g.article_id=a.article_id\n  JOIN arbw.generation_work gw ON gw.generation_id=g.generation_id\n  WHERE g.published_at IS NOT NULL\n    AND NOT EXISTS (SELECT 1 FROM arbw.search_suppression s WHERE s.article_id=a.article_id)\n    AND (r.j->>'content_sha256' IS NULL OR gw.content_sha256=r.j->>'content_sha256')\n  ON CONFLICT(article_id) DO NOTHING\n  RETURNING article_id\n)\nSELECT count(*)::int AS inserted FROM ins;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.payload)] }}"
+        }
+      },
+      "name": "Insert keyword",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        660,
+        2450
+      ]
+    }
+  ],
+  "connections": {
+    "Daily 01:00 JST": {
+      "main": [
+        [
+          {
+            "node": "Sync sites",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "ARBW Run Webhook": {
+      "main": [
+        [
+          {
+            "node": "Sync sites",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sync sites": {
+      "main": [
+        [
+          {
+            "node": "Site Loop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Site Loop": {
+      "main": [
+        [
+          {
+            "node": "Sync done",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Start site run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Start site run": {
+      "main": [
+        [
+          {
+            "node": "WP list",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Summarize site",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WP list": {
+      "main": [
+        [
+          {
+            "node": "Plan site",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Plan site": {
+      "main": [
+        [
+          {
+            "node": "Article Loop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Article Loop": {
+      "main": [
+        [
+          {
+            "node": "Summarize site",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Article gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Article gate": {
+      "main": [
+        [
+          {
+            "node": "Fetch article?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch article?": {
+      "main": [
+        [
+          {
+            "node": "WP article",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Article result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WP article": {
+      "main": [
+        [
+          {
+            "node": "Build article",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build article": {
+      "main": [
+        [
+          {
+            "node": "Body changed?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Article result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Body changed?": {
+      "main": [
+        [
+          {
+            "node": "Embedding",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Save article",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Embedding": {
+      "main": [
+        [
+          {
+            "node": "Save article",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Article result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save article": {
+      "main": [
+        [
+          {
+            "node": "Article result",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Article result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Article result": {
+      "main": [
+        [
+          {
+            "node": "Article Loop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Summarize site": {
+      "main": [
+        [
+          {
+            "node": "Finish site run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Finish site run": {
+      "main": [
+        [
+          {
+            "node": "Site Loop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Migrate Webhook": {
+      "main": [
+        [
+          {
+            "node": "Load reviewed migrations",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load reviewed migrations": {
+      "main": [
+        [
+          {
+            "node": "Migration loop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Migration loop": {
+      "main": [
+        [
+          {
+            "node": "Register embedding condition",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Check migration applied",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check migration applied": {
+      "main": [
+        [
+          {
+            "node": "Apply migration",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apply migration": {
+      "main": [
+        [
+          {
+            "node": "Migration loop",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Register embedding condition": {
+      "main": [
+        [
+          {
+            "node": "Migration result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate search",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate search": {
+      "main": [
+        [
+          {
+            "node": "Search valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search valid?": {
+      "main": [
+        [
+          {
+            "node": "Query embedding",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Search response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Query embedding": {
+      "main": [
+        [
+          {
+            "node": "Exact search",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Search response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exact search": {
+      "main": [
+        [
+          {
+            "node": "Search response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Search response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search response": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Article list Webhook": {
+      "main": [
+        [
+          {
+            "node": "Article request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Article body Webhook": {
+      "main": [
+        [
+          {
+            "node": "Article request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Article sub-workflow": {
+      "main": [
+        [
+          {
+            "node": "Article request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Article request": {
+      "main": [
+        [
+          {
+            "node": "Read articles",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read articles": {
+      "main": [
+        [
+          {
+            "node": "Article response",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Article response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Article response": {
+      "main": [
+        [
+          {
+            "node": "Webhook call?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook call?": {
+      "main": [
+        [
+          {
+            "node": "Respond",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return article result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keyword Webhook": {
+      "main": [
+        [
+          {
+            "node": "Validate operation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate operation": {
+      "main": [
+        [
+          {
+            "node": "Keyword route",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Keyword route": {
+      "main": [
+        [
+          {
+            "node": "Read SHAMAN queue",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gemini countTokens",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gemini generateContent",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Insert keyword",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read SHAMAN queue": {
+      "main": [
+        [
+          {
+            "node": "Normalize queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Tokyo",
+    "saveDataSuccessExecution": "all",
+    "saveDataErrorExecution": "all",
+    "saveManualExecutions": true
+  }
+}

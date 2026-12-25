@@ -1,0 +1,26 @@
+-- 0010: TX11 successor (D3); do not modify migrations 001-009.
+-- Approval/backup required for deployment; rendering never connects to DB.
+BEGIN;
+DO $gate$
+BEGIN
+  IF current_user<>'db_migrator' THEN
+    RAISE EXCEPTION 'ARBW_MIGRATION_ROLE_REQUIRED';
+  END IF;
+  IF NOT pg_try_advisory_xact_lock(hashtext('ARBW_SCHEMA_MIGRATION')) THEN
+    RAISE EXCEPTION 'ARBW_MIGRATION_LOCK_BUSY';
+  END IF;
+  IF NOT EXISTS (SELECT 1 FROM arbw.schema_migration
+                 WHERE migration_id='0009_safe_candidate_failure') THEN
+    RAISE EXCEPTION 'ARBW_TX11_PRIOR_MIGRATION_REQUIRED';
+  END IF;
+  IF EXISTS (SELECT 1 FROM arbw.schema_migration
+             WHERE migration_id='0010_tx11_successor') THEN
+    RAISE EXCEPTION 'ARBW_TX11_ALREADY_APPLIED';
+  END IF;
+END;
+$gate$;
+SET LOCAL ROLE db_owner;
+__TX11_INSTALL_SQL__
+INSERT INTO arbw.schema_migration(migration_id,source_sha256)
+VALUES ('0010_tx11_successor','__TX11_SOURCE_SHA256__');
+COMMIT;

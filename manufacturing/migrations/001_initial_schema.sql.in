@@ -1,0 +1,313 @@
+-- WBS-DATA-01 / Data detailed design DDL-01 .. DDL-09.
+-- Initial-build-only migration; never silently upgrade an existing arbw schema.
+-- This is a SOURCE TEMPLATE, not a runnable migration until
+-- __EMBEDDING_DIMENSION__ and __MIGRATION_SOURCE_SHA256__ are substituted.
+-- The approved dimension MUST come from a human-reviewed configuration gate.
+-- Production execution also requires Platform 07 backup, version, role,
+-- downtime, advisory lock, dimension and rollback gates.
+BEGIN;
+
+DO $role_gate$
+BEGIN
+    IF current_user <> 'db_migrator' THEN
+        RAISE EXCEPTION 'ARBW_MIGRATION_ROLE_REQUIRED';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_extension WHERE extname = 'vector'
+          AND extnamespace = 'public'::regnamespace
+    ) THEN
+        RAISE EXCEPTION 'ARBW_PGVECTOR_EXTENSION_REQUIRED_IN_PUBLIC';
+    END IF;
+END;
+$role_gate$;
+
+-- The executor authenticates as db_migrator. Objects are owned by db_owner;
+-- application roles cannot be migration principals.
+SET LOCAL ROLE db_owner;
+CREATE SCHEMA arbw;
+
+-- The migration journal is operational metadata, not one of the 12 DATA
+-- business tables. This additional object is tracked in Issue #79.
+CREATE TABLE arbw.schema_migration (
+    migration_id text PRIMARY KEY,
+    source_sha256 char(64) NOT NULL,
+    applied_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- DDL-01: sync_run precedes all references from article/generation/lock.
+CREATE TABLE arbw.sync_run (
+    execution_id uuid PRIMARY KEY,
+    trigger_type text NOT NULL
+        CHECK (trigger_type IN ('scheduled', 'manual')),
+    mode text NOT NULL
+        CHECK (mode IN ('normal', 'initial')),
+    started_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    ended_at timestamptz,
+    result_code text NOT NULL DEFAULT 'RUNNING'
+        CHECK (result_code IN ('RUNNING', 'SUCCESS', 'PARTIAL_FAILURE', 'FAILURE')),
+    target_count integer CHECK (target_count >= 0),
+    updated_count integer CHECK (updated_count >= 0),
+    excluded_count integer CHECK (excluded_count >= 0),
+    error_count integer CHECK (error_count >= 0),
+    skipped_count integer CHECK (skipped_count >= 0),
+    safe_failure_stage text,
+    safe_error_id text,
+    CONSTRAINT ck_sync_run_terminal_time CHECK (
+        (result_code = 'RUNNING' AND ended_at IS NULL)
+        OR (result_code <> 'RUNNING' AND ended_at IS NOT NULL)
+    )
+);
+
+-- DDL-02: article and state. The cyclic current_generation FK follows later.
+CREATE TABLE arbw.article (
+    article_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    wp_post_id bigint NOT NULL UNIQUE CHECK (wp_post_id > 0),
+    baseline_exists boolean NOT NULL DEFAULT false,
+    baseline_post_type text,
+    baseline_status text,
+    baseline_modified_at timestamptz,
+    current_generation_id bigint,
+    first_detected_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_synced_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE arbw.article_state (
+    article_id bigint PRIMARY KEY REFERENCES arbw.article(article_id)
+        ON DELETE CASCADE,
+    state_code text NOT NULL DEFAULT 'ST-01'
+        CHECK (state_code IN ('ST-01','ST-02','ST-03','ST-04','ST-05','ST-06')),
+    phase_code text
+        CHECK (phase_code IS NULL OR phase_code IN ('PH-1','PH-2','PH-3','PH-4')),
+    publication_code text NOT NULL DEFAULT 'PUB-01'
+        CHECK (publication_code IN ('PUB-01','PUB-02','PUB-03')),
+    failed_phase_code text
+        CHECK (failed_phase_code IS NULL
+          OR failed_phase_code IN ('PH-1','PH-2','PH-3','PH-4')),
+    last_error_id text,
+    retry_count integer NOT NULL DEFAULT 0 CHECK (retry_count >= 0),
+    last_execution_id uuid REFERENCES arbw.sync_run(execution_id)
+        ON DELETE SET NULL,
+    state_updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    version bigint NOT NULL DEFAULT 0 CHECK (version >= 0)
+);
+
+CREATE TABLE arbw.search_suppression (
+    article_id bigint PRIMARY KEY REFERENCES arbw.article(article_id)
+        ON DELETE CASCADE,
+    reason_code text NOT NULL
+        CHECK (reason_code IN ('complete_deleted','existing_out_of_scope')),
+    suppressed_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    execution_id uuid REFERENCES arbw.sync_run(execution_id)
+        ON DELETE SET NULL
+);
+
+-- DDL-03: open generation uniqueness and reproducible materialization.
+CREATE TABLE arbw.generation (
+    generation_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    article_id bigint NOT NULL REFERENCES arbw.article(article_id)
+        ON DELETE CASCADE,
+    trigger_code text NOT NULL
+        CHECK (trigger_code IN ('added','updated','reactivated','recovery','reindex')),
+    created_by_execution_id uuid NOT NULL REFERENCES arbw.sync_run(execution_id)
+        ON DELETE RESTRICT,
+    started_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    published_at timestamptz,
+    normalized_char_count bigint CHECK (normalized_char_count >= 0),
+    normalized_sha256 char(64),
+    expected_chunk_count integer CHECK (expected_chunk_count > 0),
+    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX uq_generation_open
+    ON arbw.generation(article_id) WHERE published_at IS NULL;
+CREATE INDEX ix_generation_cleanup
+    ON arbw.generation(article_id, published_at);
+
+CREATE TABLE arbw.generation_metadata (
+    generation_id bigint PRIMARY KEY REFERENCES arbw.generation(generation_id)
+        ON DELETE CASCADE,
+    title text NOT NULL,
+    source_url text NOT NULL,
+    category_ids jsonb NOT NULL DEFAULT '[]'::jsonb
+        CHECK (jsonb_typeof(category_ids) = 'array'),
+    tag_ids jsonb NOT NULL DEFAULT '[]'::jsonb
+        CHECK (jsonb_typeof(tag_ids) = 'array'),
+    wp_modified_at timestamptz NOT NULL,
+    wp_published_at timestamptz,
+    fetched_post_type text NOT NULL,
+    fetched_status text NOT NULL,
+    synced_at timestamptz
+);
+
+CREATE TABLE arbw.generation_work (
+    generation_id bigint PRIMARY KEY REFERENCES arbw.generation(generation_id)
+        ON DELETE CASCADE,
+    raw_body text NOT NULL,
+    source_snapshot jsonb NOT NULL DEFAULT '{}'::jsonb
+        CHECK (jsonb_typeof(source_snapshot) = 'object'),
+    fetched_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    content_sha256 char(64) NOT NULL
+);
+
+CREATE TABLE arbw.chunk (
+    chunk_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    generation_id bigint NOT NULL REFERENCES arbw.generation(generation_id)
+        ON DELETE CASCADE,
+    chunk_index integer NOT NULL CHECK (chunk_index >= 0),
+    start_offset bigint NOT NULL CHECK (start_offset >= 0),
+    end_offset bigint NOT NULL,
+    chunk_text text NOT NULL CHECK (length(chunk_text) > 0),
+    chunk_sha256 char(64) NOT NULL,
+    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT ck_chunk_offsets CHECK (end_offset > start_offset),
+    CONSTRAINT uq_chunk_order UNIQUE(generation_id, chunk_index)
+);
+CREATE INDEX ix_chunk_join ON arbw.chunk(generation_id, chunk_index);
+
+-- DDL-04: no provider/model/dimension value is guessed here.
+CREATE TABLE arbw.embedding_condition (
+    condition_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    provider_code text NOT NULL,
+    model_id text NOT NULL,
+    model_revision text NOT NULL,
+    dimensions integer NOT NULL
+        CHECK (dimensions = __EMBEDDING_DIMENSION__),
+    distance_metric text NOT NULL DEFAULT 'cosine'
+        CHECK (distance_metric = 'cosine'),
+    lifecycle_state text NOT NULL DEFAULT 'PREPARING'
+        CHECK (lifecycle_state IN ('PREPARING','ACTIVE','RETIRED')),
+    activated_at timestamptz,
+    retired_at timestamptz,
+    created_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE UNIQUE INDEX uq_one_active_condition
+    ON arbw.embedding_condition((1)) WHERE lifecycle_state = 'ACTIVE';
+
+CREATE TABLE arbw.chunk_embedding (
+    chunk_id bigint NOT NULL REFERENCES arbw.chunk(chunk_id)
+        ON DELETE CASCADE,
+    condition_id bigint NOT NULL REFERENCES arbw.embedding_condition(condition_id)
+        ON DELETE RESTRICT,
+    embedding public.vector(__EMBEDDING_DIMENSION__) NOT NULL,
+    generated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    indexed_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (chunk_id, condition_id)
+);
+
+-- DDL-05: cosine HNSW index; approved fallback query remains separate.
+CREATE INDEX ix_chunk_embedding_hnsw_cosine
+    ON arbw.chunk_embedding USING hnsw (embedding vector_cosine_ops);
+
+-- DDL-06: safe event log and owner-aware article lock.
+CREATE TABLE arbw.event_log (
+    event_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    occurred_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    execution_id uuid REFERENCES arbw.sync_run(execution_id)
+        ON DELETE SET NULL,
+    request_id uuid,
+    article_id bigint REFERENCES arbw.article(article_id)
+        ON DELETE SET NULL,
+    component_code text NOT NULL,
+    function_id text NOT NULL,
+    event_code text NOT NULL,
+    result_code text,
+    error_id text,
+    stage text,
+    safe_detail jsonb NOT NULL DEFAULT '{}'::jsonb
+        CHECK (jsonb_typeof(safe_detail) = 'object')
+);
+CREATE INDEX ix_event_by_run
+    ON arbw.event_log(execution_id, occurred_at);
+CREATE INDEX ix_event_by_request
+    ON arbw.event_log(request_id, occurred_at)
+    WHERE request_id IS NOT NULL;
+CREATE INDEX ix_event_by_article
+    ON arbw.event_log(article_id, occurred_at)
+    WHERE article_id IS NOT NULL;
+
+CREATE TABLE arbw.article_lock (
+    article_id bigint PRIMARY KEY REFERENCES arbw.article(article_id)
+        ON DELETE CASCADE,
+    owner_execution_id uuid NOT NULL REFERENCES arbw.sync_run(execution_id)
+        ON DELETE RESTRICT,
+    owner_token uuid NOT NULL UNIQUE,
+    acquired_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    heartbeat_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX ix_article_state_candidates
+    ON arbw.article_state(state_code, state_updated_at);
+
+-- DDL-07: cyclic FK is DEFERRABLE as required by Data 08.
+ALTER TABLE arbw.article
+    ADD CONSTRAINT fk_article_current_generation
+    FOREIGN KEY(current_generation_id)
+    REFERENCES arbw.generation(generation_id)
+    DEFERRABLE INITIALLY IMMEDIATE;
+
+-- PL/pgSQL safe-run-finalization function from PR #78 is concatenated here.
+__RUN_FINALIZATION_GUARD_SQL__
+
+-- Operational monitoring: counts only; no body/vector/title exposure.
+CREATE VIEW arbw.monitor_health AS
+SELECT
+    (SELECT count(*) FROM arbw.article) AS article_count,
+    (SELECT count(*) FROM arbw.article_lock) AS lock_count,
+    (SELECT count(*) FROM arbw.sync_run WHERE result_code='RUNNING') AS running_count,
+    (SELECT count(*) FROM arbw.embedding_condition
+        WHERE lifecycle_state='ACTIVE') AS active_condition_count;
+
+-- DDL-08: PUBLIC must not execute the added PL/pgSQL function.
+REVOKE ALL ON SCHEMA arbw FROM PUBLIC;
+REVOKE ALL ON ALL TABLES IN SCHEMA arbw FROM PUBLIC;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA arbw FROM PUBLIC;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA arbw FROM PUBLIC;
+
+GRANT USAGE ON SCHEMA arbw TO db_migrator, db_sync, db_search, db_monitor, db_backup;
+GRANT CREATE ON SCHEMA arbw TO db_migrator;
+
+-- Grant only the operations required by the synchronizer.
+-- Event history is append-only (DATA-12); CLN-08 is an approved maintenance
+-- operation owned by a separate operational principal, not db_sync.
+GRANT SELECT, INSERT, UPDATE, DELETE ON
+    arbw.article, arbw.article_state, arbw.search_suppression,
+    arbw.generation, arbw.generation_metadata, arbw.generation_work,
+    arbw.chunk, arbw.chunk_embedding, arbw.article_lock
+    TO db_sync;
+-- Runs may be created, updated and read during sync, but retention-based
+-- deletion (CLN-08) must never be performed by the application role.
+GRANT SELECT, INSERT, UPDATE ON arbw.sync_run TO db_sync;
+GRANT SELECT, INSERT ON arbw.event_log TO db_sync;
+GRANT SELECT ON arbw.embedding_condition TO db_sync;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA arbw TO db_sync;
+
+-- Public search sees published-related relations, no raw working document.
+GRANT SELECT ON
+    arbw.article, arbw.generation, arbw.generation_metadata,
+    arbw.chunk, arbw.chunk_embedding, arbw.embedding_condition,
+    arbw.search_suppression
+    TO db_search;
+GRANT INSERT ON arbw.event_log TO db_search;
+GRANT USAGE ON SEQUENCE arbw.event_log_event_id_seq TO db_search;
+
+-- Monitoring only from fixed aggregation view, not raw article/vector tables.
+GRANT SELECT ON arbw.monitor_health TO db_monitor;
+
+-- Backup is a dedicated read-only subject; event append API is separate
+-- Platform design work (not an arbitrary grant of db_sync DML).
+GRANT SELECT ON
+    arbw.article, arbw.article_state, arbw.search_suppression, arbw.generation,
+    arbw.generation_metadata, arbw.generation_work, arbw.chunk,
+    arbw.chunk_embedding, arbw.embedding_condition, arbw.sync_run,
+    arbw.event_log, arbw.article_lock
+    TO db_backup;
+
+GRANT EXECUTE ON FUNCTION arbw.finish_sync_run_guarded(
+    uuid, text, integer, integer, integer, integer, integer
+) TO db_sync;
+
+-- DDL-09: trusted source digest is recorded by the migrator.
+INSERT INTO arbw.schema_migration (migration_id, source_sha256)
+VALUES ('0001_initial_schema', '__MIGRATION_SOURCE_SHA256__');
+
+COMMIT;

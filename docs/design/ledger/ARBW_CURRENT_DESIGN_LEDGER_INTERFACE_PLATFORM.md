@@ -1,0 +1,72 @@
+# ARBW 現行設計台帳 — Interface・Platform・OPEN
+
+**設計側判断（2026-11-17）**。本台帳は **docs-only** の照合記録であり、xlsx・実装・n8n・DBの変更指示ではない。原本の旧仕様を「現行」と取り違えないよう、同じ行で上書き・維持・未解決を分離する。
+
+## 読み方・根拠
+
+- 「xlsx/シート/ID」の略称：**I** = [ARBW_DetailedDesign_Interface.xlsx](../detailed/ARBW_DetailedDesign_Interface.xlsx)、**P** = [ARBW_DetailedDesign_Platform.xlsx](../detailed/ARBW_DetailedDesign_Platform.xlsx)、**T** = [ARBW_DetailedDesign_Traceability.xlsx](../detailed/ARBW_DetailedDesign_Traceability.xlsx)。セル位置は原本の A 列を中心に併記する。
+- **版の注意**：対象3ブックの「00 文書管理」に記載された版は、2026-11-17のmain時点で **Interface 0.1 / Platform 0.1 / Traceability 0.1**（Traceability「02 詳細設計成果物・version」も同様）。本表の「v0.2 の記載」は、1号台帳の列名と合わせた**旧xlsx記載欄**であり、これら3ブックがv0.2と記されている、という主張ではない。
+- **Δ10** = [ARBW_MACOS_NATIVE_PLATFORM_DESIGN_20261110.md](../deltas/ARBW_MACOS_NATIVE_PLATFORM_DESIGN_20261110.md)（2026-11-12改訂、§「確定した構成と境界」・B1〜B4）、**Δ12** = [ARBW_MULTI_SITE_PUBLIC_REST_DESIGN_20261112.md](../deltas/ARBW_MULTI_SITE_PUBLIC_REST_DESIGN_20261112.md)、**R** = [ARBW_WORKFLOW_DESIGN_RECONCILIATION_20261116.md](../deltas/ARBW_WORKFLOW_DESIGN_RECONCILIATION_20261116.md)、**S** = [ARBW_SEARCH_WORKFLOW_DECISIONS_20261116.md](../deltas/ARBW_SEARCH_WORKFLOW_DECISIONS_20261116.md)（S1〜S9、K1〜K6）、**A** = [ARBW_ACTIONS_CLEANUP_20261117.md](../deltas/ARBW_ACTIONS_CLEANUP_20261117.md)、**C** = [ARBW_COMMENT_RUN_PATH_20261117.md](../deltas/ARBW_COMMENT_RUN_PATH_20261117.md)。
+- 実装根拠：\`manufacturing/deploy/deploy_arbw_n8n.py\`（\`WORKFLOWS\`・\`MODEL_SELECTION\`・\`EMBEDDING_ENDPOINTS\`・\`SEARCH_CONFIG\`）、\`manufacturing/deploy/run_arbw_workflow.py\`（\`direct_search_check\`）、\`manufacturing/n8n/wf_search_01_knowledge.json\`、\`manufacturing/n8n/wf_sync_01_public_rest.json\`、\`.github/workflows/\`。実機に固有の変更は設計側・オーナーの2026-11-16〜17確認事項と明示し、リポジトリ静的確認と区別する。
+- **状態**は「上書き済み」（後続delta・実装が旧仕様を明示的に置換）、「維持」（旧契約の保護条件を引継ぎ）、「OPEN」（未選定・未構築・未立証を継続）の3値のみ。OPENは本台帳の作成によって解決しない。
+
+## Interface — 旧契約と現行の照合
+
+| xlsx/シート/ID | v0.2 の記載 | 現行 | 根拠 | 状態 |
+| --- | --- | --- | --- | --- |
+| I / 02_Interface物理一覧 / IF-01（A6） | \`SSH + fixed script + WP-CLI JSON\`、ND-SYNC-005、timeout/retry未決定、inventory JSON。 | 複数サイト共通HTTP Requestで公開WordPress REST \`GET /wp-json/wp/v2/posts\`。認証 \`none\`、\`status=publish\`、\`per_page=100\`、\`_fields=id,modified_gmt\`。**全ページの取得成功、取得件数＝サイト別 \`X-WP-Total\` の両方**で完全性判定。IF01 30,000ms、retry 0。 | Δ10 §B2、Δ12「公開記事一覧の完全性」、R §2(e) CFG-05/06、PR #105以降のWF-SYNC-01 | 上書き済み |
+| I / 02_Interface物理一覧 / IF-02（A7） | SSH・WP-CLIの固定スクリプト、ND-SYNC-019、article JSON、timeout/retry未決定。 | 一覧で差分と判定された公開記事だけREST \`GET /wp-json/wp/v2/posts/{id}\` で取得。authentication \`none\`、timeout 30,000ms、retry 0。失敗時は旧公開世代を保持し、次回回収。 | Δ10 §B2、Δ12「増分と削除・非公開化」、R §2(e) CFG-07/08、PR #105/#106 | 上書き済み |
+| I / 03_IF-01/IF-02 WP-CLI実行契約 / WP-01〜08（A6:A13） | \`wp --info\`、\`wp post list/get\`、term list、SSH固定script、host key pinning、二段inventory・1件article envelope。 | **WP-CLI/SSH実行契約は採用しない**。公開RESTのサイト別全ページ一覧・記事GETとn8nの差分判定が現行。WP-CLI \`--post_status=any\` やtrash列挙は実施しない。 | Δ10 §B2、Δ12全文、R §2(e)、PR #104（WP-CLI撤去） | 上書き済み |
+| I / 04_WordPress JSON物理schema / IF-01（A6:A13） | script独自の \`request_id\`/\`complete\`/\`item_count\`/\`items[].ID\`・post_type/status/modified_gmt の完全inventory envelope。 | REST \`id,modified_gmt\` のページ群と \`X-WP-Total\` を用いたサイト別完全性検証に置換。リスト不完全なら取り込み・除外を行わない。 | Δ12「公開記事一覧の完全性」「増分と削除・非公開化」、Δ10 §B2、PR #114 | 上書き済み |
+| I / 04_WordPress JSON物理schema / IF-02（A14:A21） | \`article.ID/post_content/post_title/url/category_ids/tag_ids/post_modified_gmt/post_date_gmt\` をscript envelopeで受領。 | 投稿RESTレスポンスの標準フィールドを解析して本文・URL・カテゴリ/タグ・日付を正規化し、該当記事だけチャンク/Embedding/DB世代へ反映する。**本文をartifact/診断ログへ出さない**という保護条件は維持。 | Δ10 §B2/B3、Δ12「増分と削除・非公開化」、PR #106（本文・Embedding）、\`wf_sync_01_public_rest.json\` | 上書き済み |
+| I / 02_Interface物理一覧 / IF-03（A8） | provider-neutral HTTPS adapter、PoC Ollama前提の1800ms/1chunk、retry採択なし・自動無効、provider OPEN。 | **Voyage \`voyage-4-large\`**、\`https://ai.mongodb.com/v1/embeddings\`、1,024次元。SYNCのHTTP timeout **120,000ms**、**最大3回試行・5000ms間隔**（HTTP/接続異常のみ）。検証Code異常はretryしない。PoC Ollama値を転用しない。 | R §2(c)、CFG-09/10、S5、\`MODEL_SELECTION\`/\`EMBEDDING_ENDPOINTS\`、PR #113 | 上書き済み |
+| I / 02_Interface物理一覧 / IF-04（A9） | Caller→CMP-03、\`POST /v1/knowledge/search\` HTTPS JSON、\`IF04_INTERNAL_TIMEOUT_MS\`未決定。 | 検索は共有n8nのlocalhost \`POST http://127.0.0.1:5678/webhook/v1/knowledge/search\` で構築。外部TLS公開なし。**CFG-16は未設定**、NFR-PERF-01への適合は未立証。search-checkはrunnerから直接呼ぶ（n8n内部からの再帰呼出しは廃止）。 | S2/S4、S K1〜K5、Actions #44005742423、PR #135、\`run_arbw_workflow.py\` | OPEN |
+| I / 02_Interface物理一覧 / IF-05（A10） | provider-neutral adapter、PoC条件の290ms、retry 0、provider OPEN。 | IF-03と同一Voyage \`voyage-4-large\`／MongoDB Atlas Embeddings endpoint、1,024次元。\`IF05_TIMEOUT_MS=1500\`、**retry 0**。NFR-PERF-01は2000ms目標で実測ゲートを維持。 | S1/S5、\`SEARCH_CONFIG\`、\`MODEL_SELECTION\`、PR #129 | 上書き済み |
+| I / 05_IF-03/IF-05 provider-neutral契約 / method・content-type・inputs・response（A6:A11） | POST/JSON、provider-neutral adapter、\`target_id\`一意、ベクトル完全性・条件一致検査。 | POST/JSONと完全集合・有限値・ACTIVE provider/model/revision/dimensions一致は維持。外側の物理providerだけVoyage採用に確定。 | S5、R §2(c)、\`wf_search_01_knowledge.json\`、PR #129 | 維持 |
+| I / 05_IF-03/IF-05 provider-neutral契約 / timeout・retry（A12:A13） | IF-03=1800ms、再試行採択なし；IF-05=290ms、retry 0。 | IF-03=120,000ms/最大3回・5000ms；IF-05=1500ms/retry 0。両者を混同しない。 | R §2(c)、S1、\`SYNC_CONFIG\`/\`SEARCH_CONFIG\` | 上書き済み |
+| I / 01_物理I/F設計方針 / IDET-05（A10） | \`Authorization: Bearer\`、\`SEARCH_CALLER_TOKEN_SET\`（Secret store）のdigestとCode側定数時間比較、search scope判定。 | \`ARBW / Search Caller\`（n8n \`httpHeaderAuth\`）の**Header Auth**で検索Webhookを認証。Codeでdigest照合しない。呼出元はsearch-check runnerの**1経路**（S3）。Bearerは呼出ごとに生成してCredentialをPATCH→直接POST（K2）。 | S3、K1〜K3、PR #129/#135、\`direct_search_check\` | 上書き済み |
+| I / 01_物理I/F設計方針 / IDET-09（A14） | IF-03はretry採択なしなので自動無効、IF-05 retry=0。 | IF-03のみVoyage HTTPの**最大3回・5秒間隔**へ変更、IF-05はretry 0を維持。検証失敗の再試行は禁止。 | R §2(c)、S1、\`SYNC_CONFIG\`/\`SEARCH_CONFIG\` | 上書き済み |
+| I / 09_認証・TLS・Secret注入 / IF-01/02（A6） | \`WP_SSH_CREDENTIAL\` → n8n SSH Credential。 | 公開REST \`GET\`、authentication \`none\`。WordPress SSH/WordPress Credentialを使用しない。 | Δ10 §B2、Δ12「固定サイト一覧と取得ノード」、PR #104 | 上書き済み |
+| I / 09_認証・TLS・Secret注入 / IF-03/05（A7） | \`EMBEDDING_API_CREDENTIAL\` → provider adapter、機密header/body非出力。 | \`ARBW / Voyage\`（n8n Header Auth Credential）に限定。APIキーをWorkflow定義・ログ・artifactに残さない。 | S5、Δ10 §「確定した構成と境界」、\`deploy_arbw_n8n.py\` | 上書き済み |
+| I / 09_認証・TLS・Secret注入 / IF-04 caller（A8） | \`SEARCH_CALLER_TOKEN_SET\`、CMP-03 auth middleware、search scope、lifecycle残余 \`IOPEN-05\`。 | n8nの\`ARBW / Search Caller\`（httpHeaderAuth）で単一呼出元を認証。runnerは毎回生成トークンをCredentialにPATCHしてからlocalhost POSTする。**IOPEN-05（失効・ローテーション・lifecycleの運用全体）は未解決**。 | S3、K1〜K3、PR #135、I/11 IOPEN-05 | OPEN |
+| I / 09_認証・TLS・Secret注入 / DB search（A9） | \`ARBW_DB_SEARCH_CREDENTIAL\`、\`db_search\`には公開検索SELECT・安全なevent_log appendのみ。記事状態更新・DDLは禁止。 | n8n Credential \`ARBW / Postgres Search\`を使用。オーナー報告では**2026-11-16にdb_searchのLOGIN/パスワード設定済み、UPDATE拒否を実機で確認済み**。SELECTとevent_log append以外は与えない。 | I/09 A9、P/05 DB search（A9）、S8/S9、PR #129、2026-11-16オーナー実機確認 | 維持 |
+| I / 09_認証・TLS・Secret注入 / TLS server（A10） | \`SEARCH_TLS_CERT_REF\`、reverse proxyでTLS終端、秘密鍵はログ禁止。 | **未構築**。現行検索はlocalhost HTTPのみ、外部公開は範囲外。PLT-06、CFG-16、IOPEN-05を決めるまでは外部公開しない。 | S2/S4「公開・計測ゲート」、P/02 PLT-06、Δ10 §「確定した構成と境界」 | OPEN |
+| I / 11_未決定事項・引渡し / IOPEN-05（A10） | token lifecycle未決定（Bearer/header/digest/scopeまで規定）。 | BearerのCredential実装と呼出ごとの更新は採用済み。ただし**token lifecycleの運用設計は未解決のまま**であり、認証方式を実装したことをもって閉じない。 | S3、K2、C「運用上の境界」、I/11 A10、T/04 IOPEN-05 | OPEN |
+
+## Platform — 配置・設定・権限・Actions
+
+| xlsx/シート/ID | v0.2 の記載 | 現行 | 根拠 | 状態 |
+| --- | --- | --- | --- | --- |
+| P / 02_物理配置・コンテナ構成 / PLT-01（A6） | \`arbw-workflow\`：application/egressのn8nコンテナ、CMP-01 SyncとCMP-03 Searchを同じruntime。 | **luna macOSネイティブ上の共有n8n \`127.0.0.1:5678\`**。Syncは毎日01:00 JSTのSchedule、Searchは同一n8n Webhook。専用コンテナを起動しない。 | Δ10 §「確定した構成と境界」/B1、R、PR #135、\`deploy_arbw_n8n.py\` | 上書き済み |
+| P / 02_物理配置・コンテナ構成 / PLT-02（A7） | \`arbw-search\`論理service、外部reverse proxy経由、検索Webhook、標準health/probe。 | n8n内の独立した\`WF-SEARCH-01\`を\`/webhook/v1/knowledge/search\`としてlocalhost公開。外部reverse proxyを通さず、runner direct search-checkで受入。 | S4、K1〜K5、PR #129/#135、\`wf_search_01_knowledge.json\` | 上書き済み |
+| P / 02_物理配置・コンテナ構成 / PLT-03（A8） | \`arbw-db\`：PostgreSQL/pgvectorコンテナ、named volume、外部非公開。 | **luna macOSネイティブ PostgreSQL 16＋pgvector、\`127.0.0.1:5433\`** のARBW専用クラスタ／LaunchDaemon。既存のPostgreSQL系統と分離。 | Δ10 §B3、[macOS migration runbook](../../implementation/ARBW_MACOS_MIGRATION_RUNBOOK_20261110.md) 工程2実機判定（11/15） | 上書き済み |
+| P / 02_物理配置・コンテナ構成 / PLT-04（A9） | \`arbw-monitor\`独立コンテナ、内部collectorと基盤ログ領域。 | 専用monitorコンテナは設けない。共有n8n実行データとDBの安全なevent_log等が観測点。**独立collectorの配備済み状態は確認されていない**ため、旧PLT-04実装済みとは扱わない。 | Δ10 §B4（測定はn8n実行データ）、S9、P/09 Monitoring、\`wf_sync_01_public_rest.json\` | 上書き済み |
+| P / 02_物理配置・コンテナ構成 / PLT-05（A10） | \`arbw-backup\`独立コンテナ、pg dump/transfer/result event、staging。 | コンテナ前提は撤回。macOS専用DBのbackup/restoreは運用・構築手順側で扱う。**host外保存先／世代（OPEN-05）は未決定**であり、バックアップ定常運用の完了は主張しない。 | Δ10 §B3、P/11 OPEN-05、T/04 OPEN-05、macOS migration runbook | OPEN |
+| P / 02_物理配置・コンテナ構成 / PLT-06（A11） | \`reverse-proxy\`：TLS終端、IF-04転送、port 443、TLS/HTTP probe。 | **未構築**。外部公開・TLS・reverse proxyは今回の範囲外。localhostの検索APIとは区別し、外部公開前にCFG-16、IOPEN-05、共有n8n実行待ちの課題を解決する。 | S2/S4「公開・計測ゲート」、Δ10 §「確定した構成と境界」、本台帳 NOPEN-ARBW-CONC-01 | OPEN |
+| P / 02_物理配置・コンテナ構成 / PLT-07（A12） | EXT-02 external embedding。providerの実値は選定待ち。 | **Voyage \`voyage-4-large\`、\`https://ai.mongodb.com/v1/embeddings\`** をEmbedding APIに採用。SyncとSearchで共有、API秘密はn8n Credential。 | R §2(c)、S5、\`MODEL_SELECTION\`/\`EMBEDDING_ENDPOINTS\`、PR #113 | 上書き済み |
+| P / 02_物理配置・コンテナ構成 / PLT-08（A13） | EXT-01 WordPress、SSH/WP-CLI preflight、外部SSH port。 | HTTPSの公開WordPress REST GETへ変更。SSH/WP-CLI preflightもWP Credentialも不要。 | Δ10 §B2、Δ12「固定サイト一覧と取得ノード」、PR #104 | 上書き済み |
+| P / 04_Configuration manifest / IF05_TIMEOUT_MS（A32） | \`290\`ms、確定。 | **1500ms**。S1決定を\`SEARCH_CONFIG\`と検索Workflowに反映。 | S1、\`deploy_arbw_n8n.py: SEARCH_CONFIG\`、PR #129 | 上書き済み |
+| P / 04_Configuration manifest / IF05_RETRY_COUNT（A33） | \`0\`。 | **0を維持**。検索EmbeddingのHTTP再試行を実施しない。 | S1、\`SEARCH_CONFIG\` | 維持 |
+| P / 04_Configuration manifest / IF01/02_TIMEOUT・RETRY（A26:A29） | 本番起動前にHumanが実測採択、未設定時は起動BLOCKED。 | **IF01/IF02 timeout各30,000ms・retry各0**を設計側採択。未決定扱いを解消。 | R §2(e)、CFG-05〜08、\`SYNC_CONFIG\`、PR #122 | 上書き済み |
+| P / 04_Configuration manifest / IF03_TIMEOUT・RETRY（A30:A31） | IF-03 timeout 1800ms（PoC Ollama条件）、retryは採択なし・自動無効。 | **Voyageでtimeout120,000ms・最大3回試行／5000ms間隔**。応答検証失敗はretry対象外。 | R §2(c)、CFG-09/10、\`SYNC_CONFIG\` | 上書き済み |
+| P / 04_Configuration manifest / SEARCH_CALLER_TOKEN_SET（A35） | digest＋scope集合をSecret storeに保管しDB保存禁止。 | **n8n Credential \`ARBW / Search Caller\`（httpHeaderAuth）**。固定digest-set/Code側digest比較は使用しない。search-check runnerは毎回tokenを生成・Credential PATCHして直接検索POSTする。 | S3、K2、PR #129/#135、\`direct_search_check\` | 上書き済み |
+| P / 04_Configuration manifest / IF04_INTERNAL_TIMEOUT_MS（A39） | \`NOPEN-02\`、値未決定、起動ゲート。 | **CFG-16は未決定**。検索の内部timeoutをNFR 2000msから推定決定しない。外部公開前に性能計測と設計側決定を要する。 | S2、P/04 A39、T/04 NOPEN-02 | OPEN |
+| P / 05_Secret・DB role・filesystem権限 / db_search（A9） | 公開検索と安全なログappendのみ、token/digest参照・同期状態更新・DDLは禁止。 | \`db_search\`のLOGINはオーナーが2026-11-16に設定済み、**UPDATE拒否を実機確認済み**。権限は検索SELECTとevent_log appendに限定。 | P/05 A9、I/09 DB search、S8/S9、PR #129、11/16オーナー実機確認 | 維持 |
+| P / 05_Secret・DB role・filesystem権限 / GitHub Actions（A12） | image buildのpackages権限、Environment Secret/承認、image digestを含む配備契約。 | **image build／SBOM／environmentを使用しない**。既存2 GitHub Secretsは\`N8N_ARBW_API_KEY\`と\`ARBW_RUN_WEBHOOK_TOKEN\`のみ（workflowからの参照を確認。GitHub Secrets管理画面の全件監査ではない）。n8n CredentialsにDB/Embedding/Search Callerの秘密を置く。 | Δ10 §「確定した構成と境界」、A、C「運用上の境界」、\`deploy-arbw-n8n.yml\`/\`run-arbw-n8n.yml\` | 上書き済み |
+| P / 05_Secret・DB role・filesystem権限 / container（A13） | read-only rootfs、volume、mounted secret ref、image digest。 | ARBW専用Dockerコンテナを使用しないmacOSネイティブのn8n/DB構成へ変更。機密値はn8n Credentialsに集中（Actions起動用の既存2 Secretsは例外）。 | Δ10 §「確定した構成と境界」/B3、A、C | 上書き済み |
+| P / 06_GitHub Actions・deploy契約 / validate/build/approve/preflight/migrate/deploy/smoke/record（A6:A13） | image build＋SBOM/scan、packages write、environment承認、immutable digest反映などの段階的CI/CD。 | **実際のActions定義は4本のみ**：\`ci.yml\`（PR検証2ジョブ）、\`deploy-arbw-n8n.yml\`（オーナーのPRマージをゲートとして配備）、\`run-arbw-n8n.yml\`（オーナー手動 \`workflow_dispatch\`）、\`run-arbw-n8n-comment.yml\`（オーナーコメント、PR #133）。image build・SBOM・environmentの旧stageは不採用。 | A（PR #136）、C（PR #133）、\`.github/workflows/\`、PR #136 CI | 上書き済み |
+| P / 06_GitHub Actions・deploy契約 / run/comment起動（新設対応行） | 専用コメント起動Workflowの記載なし。 | \`issue_comment: created\`、オーナー認証・厳格コマンド検査、同一のowner-gated runnerへ入力委譲。通常手動起動と同じ安全な結果を保存する。 | C C1〜C7、PR #133、\`run-arbw-n8n-comment.yml\` | 上書き済み |
+
+## Traceability・OPEN管理
+
+| xlsx/シート/ID | v0.2 の記載 | 現行 | 根拠 | 状態 |
+| --- | --- | --- | --- | --- |
+| T / 04_未決定事項統合 / NOPEN-02（A20） | timeout/retry/backoff/滞留は一部解決。PoC IF03=1800ms・IF05=290ms/retry0のみ。 | **CFG-05〜10は決定済み**（IF01/02各30秒・retry0、IF03 Voyage 120秒/最大3回・5秒間隔）。IF05はS1で1500ms/retry0。**CFG-14（STALLED_THRESHOLD）とCFG-16（IF04_INTERNAL_TIMEOUT_MS）は未決定**。lock自動奪取・heartbeatはCFG-14未設定時に不採用。 | R §2(c)/(e)・R4、S1/S2、\`SYNC_CONFIG\`/\`SEARCH_CONFIG\`、T/04 A20 | OPEN |
+| T / 04_未決定事項統合 / IOPEN-05（A17） | token lifecycleは未解決、Bearer/digest/scopeまで規定。 | n8n Header AuthとSearch Callerの呼出ごと更新は実装済みだが、**トークンlifecycleの運用判断自体は未解決**。外部公開時の認証・失効・運用設計を継続管理。 | S3、K2、I/11 IOPEN-05、T/04 A17 | OPEN |
+| T / 04_未決定事項統合 / NOPEN-ARBW-CONC-01（新規） | **旧xlsxに存在しない新規OPEN**。 | **共有n8nの \`N8N_CONCURRENCY_PRODUCTION_LIMIT=1\` により、sync・他プロジェクトのproduction実行中、WF-SEARCH-01は実行枠待ちとなる。検索待機を含むNFR-PERF-01（2000ms）を保証できない。** 外部公開（PLT-06、CFG-16、IOPEN-05）**前に設計側が解決する**。K1〜K6で除去したのはsearch-checkによるn8n→n8n再帰デッドロックであり、共有実行枠の競合そのものは解決していない。 | Δ10 §B1（\`N8N_CONCURRENCY_PRODUCTION_LIMIT=1\`、原設計文書12行目）、S K1〜K6、Actions [44005742423](https://github.com/TomomasaSekino/ARBW/actions/runs/44005742423)、NFR-PERF-01、P/02 PLT-06 | OPEN |
+| T / 04_未決定事項統合 / OPEN-05（A9） | host外backup保存先・世代が未決定。 | native DBへの移行と独立して、host外バックアップ保存先／世代の正式な設計判断は残る。 | T/04 A9、P/11 OPEN-05、Δ10 §B3 | OPEN |
+| T / 04_未決定事項統合 / OPEN-07/FB-01（A11） | 単一構成では99.9%目標の保証が不能、要件所有者判断待ち。 | native単一ホスト構成においても可用性目標の判断は未確定。新OPENとは別管理。 | T/04 A11、P/11 OPEN-07/FB-01、Δ10 §「確定した構成と境界」 | OPEN |
+
+## 境界・完了判定
+
+本台帳は原本へのセル上書きを行わない。参照した旧xlsxの実際の版を明記し、決定済みとOPENを混同しない。**NOPEN-ARBW-CONC-01、IOPEN-05、CFG-14、CFG-16、PLT-06は本PRで解決しない**。本番DBの新規操作、n8nの手動起動、GitHub Actionsの手動実行、Secrets更新、マージは本作業範囲外。

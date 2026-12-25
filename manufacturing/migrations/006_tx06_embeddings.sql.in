@@ -1,0 +1,26 @@
+-- WBS-DATA-01: versioned TX-06 embedding commit, synthetic-testable only.
+-- Production Platform07 / approved model digest, dimension and backup gates.
+BEGIN;
+DO $migration_gate$
+BEGIN
+    IF current_user <> 'db_migrator' THEN
+        RAISE EXCEPTION 'ARBW_MIGRATION_ROLE_REQUIRED';
+    END IF;
+    IF NOT pg_try_advisory_xact_lock(hashtext('ARBW_SCHEMA_MIGRATION')) THEN
+        RAISE EXCEPTION 'ARBW_MIGRATION_LOCK_BUSY';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM arbw.schema_migration
+                   WHERE migration_id='0005_tx05_hardening') THEN
+        RAISE EXCEPTION 'ARBW_TX06_PRIOR_MIGRATION_REQUIRED';
+    END IF;
+    IF EXISTS (SELECT 1 FROM arbw.schema_migration
+               WHERE migration_id='0006_tx06_embeddings') THEN
+        RAISE EXCEPTION 'ARBW_TX06_MIGRATION_ALREADY_APPLIED';
+    END IF;
+END;
+$migration_gate$;
+SET LOCAL ROLE db_owner;
+__TX06_EMBEDDING_INSTALL_SQL__
+INSERT INTO arbw.schema_migration (migration_id,source_sha256)
+VALUES ('0006_tx06_embeddings','__TX06_EMBEDDING_SOURCE_SHA256__');
+COMMIT;

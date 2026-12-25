@@ -1,0 +1,34 @@
+{
+  "evidence_type": "smoke",
+  "run_id": "663c27d1-97f2-4ba5-9ede-3f596ccbedb8",
+  "target_git_commit": "47b2b327e890c251bff98eec90c1e0c69eb3eb5d",
+  "config_id": "chunk800-overlap0-limit5",
+  "captured_at": "2026-09-04T23:15:57.382760+00:00",
+  "execution_command": "/opt/arbw-poc/poc/scripts/smoke_path.py --evidence /opt/arbw-poc/run/smoke-path.json --target-git-commit 47b2b327e890c251bff98eec90c1e0c69eb3eb5d --config-id chunk800-overlap0-limit5 --host-snapshot /opt/arbw-poc/host-snapshot.json",
+  "exit_code": 0,
+  "vm_state": {
+    "aixiac": "stopped",
+    "arbw-poc": "running",
+    "poc": "running_unchanged"
+  },
+  "asfnps_poc_comparison": {
+    "unchanged": true,
+    "baseline_sha256": "5713f3c8c06fcae32d13cd79fb83aca6bdecbbb3e347260ed63b303f61fa609f",
+    "current_sha256": "5713f3c8c06fcae32d13cd79fb83aca6bdecbbb3e347260ed63b303f61fa609f"
+  },
+  "status": "ok",
+  "scope": "synthetic Query -> local Embedding HTTP -> pgvector -> ARBW HTTP",
+  "wordpress_rest": "client unit test only; actual endpoint not configured",
+  "model_id": "Qwen/Qwen3-Embedding-0.6B",
+  "model_revision": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+  "dimensions": 1024,
+  "result_count": 1,
+  "requested_limit": 20,
+  "applied_limit": 5,
+  "request_id_present": true,
+  "modified_at_present": true,
+  "distance_absent": true,
+  "embed_ms": 912.37,
+  "vector_ms": 45.148,
+  "total_ms": 957.764
+}

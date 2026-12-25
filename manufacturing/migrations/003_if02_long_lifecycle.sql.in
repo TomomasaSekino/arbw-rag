@@ -1,0 +1,34 @@
+-- WBS-DATA-01 versioned extension 0003: IF-02 long-lived owner lock + TX-04 staging.
+-- DO NOT APPLY until approved Platform 07 backup/version/dimension/role gates.
+-- Read-only WordPress side; writes only nonpublished staging to PostgreSQL.
+BEGIN;
+
+DO $gate$
+BEGIN
+    IF current_user <> 'db_migrator' THEN
+        RAISE EXCEPTION 'ARBW_MIGRATION_ROLE_REQUIRED';
+    END IF;
+    IF NOT pg_try_advisory_xact_lock(hashtext('ARBW_SCHEMA_MIGRATION')) THEN
+        RAISE EXCEPTION 'ARBW_MIGRATION_LOCK_BUSY';
+    END IF;
+    IF NOT EXISTS (
+        SELECT 1 FROM arbw.schema_migration WHERE migration_id='0002_candidate_lifecycle'
+    ) THEN
+        RAISE EXCEPTION 'ARBW_IF02_PRIOR_MIGRATION_REQUIRED';
+    END IF;
+    IF EXISTS (
+        SELECT 1 FROM arbw.schema_migration WHERE migration_id='0003_if02_long_lifecycle'
+    ) THEN
+        RAISE EXCEPTION 'ARBW_IF02_MIGRATION_ALREADY_APPLIED';
+    END IF;
+END;
+$gate$;
+
+SET LOCAL ROLE db_owner;
+
+__IF02_LONG_LIFECYCLE_SQL__
+
+INSERT INTO arbw.schema_migration(migration_id,source_sha256)
+VALUES ('0003_if02_long_lifecycle', '__IF02_MIGRATION_SHA256__');
+
+COMMIT;

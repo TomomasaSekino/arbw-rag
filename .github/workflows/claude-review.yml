@@ -1,0 +1,22 @@
+name: Claude Review
+on:
+  workflow_run:
+    workflows: ["SHAMAN CI (luna)", "CI", "ASFI | 釣果写真アシスタント PR CI"]
+    types: [completed]
+  pull_request_target:
+    types: [opened, synchronize, reopened]
+    branches: [main]
+  issue_comment:
+    types: [created]
+permissions: {}
+jobs:
+  claude-review:
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success') ||
+      github.event_name == 'pull_request_target' ||
+      (github.event_name == 'issue_comment' && github.event.issue.pull_request && startsWith(github.event.comment.body, '/判断'))
+    runs-on: [self-hosted, kuro-pc-review]
+    timeout-minutes: 120
+    steps:
+      - name: review
+        run: python3 "$HOME/runner-hooks/review.py"

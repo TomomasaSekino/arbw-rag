@@ -1,0 +1,206 @@
+name: CI
+
+# luna上の専用macOS Runner（luna-arbw-ci-macos）の負荷を抑えるための起動条件（2026-11-18）
+# - docs/ とMarkdownだけの変更では実行しない
+# - 同じPRで新しいpushがあれば、実行中の古い実行を取り消す
+# - Draft PRでも実行する（GitHubの利用時間を消費しないため。作業中もテスト結果を得る）
+on:
+  pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "**/*.md"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  repository-verification:
+    runs-on: [self-hosted, macOS, X64, arbw-ci-macos]
+    timeout-minutes: 15
+    steps:
+      - name: Verify isolated ARBW CI macOS runner
+        shell: bash
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Darwin
+          test "$(id -un)" = _arbw_ci
+          test "${RUNNER_NAME:-}" = luna-arbw-ci-macos
+          test -z "${N8N_DEPLOY_API_KEY:-}"
+          test -z "${ARBW_TEST_POSTGRES_DSN:-}"
+          test -x /opt/local/bin/python3.13
+          test -x /opt/local/lib/postgresql16/bin/initdb
+          test "$HEAD_REPO" = "$REPO"
+      - name: Check out target commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # macOS専用RunnerでもNode.js 22をセットアップしてn8n Code nodeのJSテストに使用する。
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Verify CLI tools required by tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --version
+
+      - name: Prepare isolated Python 3.13 virtual environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x /opt/local/bin/python3.13
+          /opt/local/bin/python3.13 -m venv "$RUNNER_TEMP/arbw-venv"
+          echo "$RUNNER_TEMP/arbw-venv/bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/arbw-venv/bin:$PATH"
+          python -c 'import sys; assert sys.version_info[:2]==(3,13); print(sys.executable)'
+
+      - name: Install locked Python environment
+        run: |
+          set -euo pipefail
+          python -m pip install --no-deps --only-binary=:all: --requirement poc/requirements.lock
+          python -m pip install --no-deps --no-build-isolation --editable .
+          python -m pip check
+          python poc/scripts/verify_lock.py \
+            --lock poc/requirements.lock \
+            --pyproject pyproject.toml \
+            --installed
+
+      - name: Python unit tests
+        run: python -m pytest -p no:cacheprovider -q poc/tests
+
+      - name: Manufacturing fixture preflight tests
+        run: python -m pytest -p no:cacheprovider -q manufacturing/tests
+
+      - name: Runtime and cleanup regression tests
+        run: python -m pytest -p no:cacheprovider -q poc/tests/test_runtime_scripts.py
+
+      - name: Shell syntax
+        run: bash -n poc/scripts/*.sh
+
+      - name: Python compileall
+        run: python -m compileall -q poc/arbw_poc poc/scripts
+
+      - name: Git diff check
+        env:
+          BASE_COMMIT: ${{ github.event.pull_request.base.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "pull_request" ]]; then
+            git diff --check "$BASE_COMMIT" HEAD
+          else
+            git diff --check HEAD^ HEAD
+          fi
+
+      - name: Repository sensitive-data scan
+        env:
+          PYTHONPATH: poc
+        run: python poc/scripts/verify_no_sensitive_evidence.py .
+
+  manufacturing-postgres-contract:
+    runs-on: [self-hosted, macOS, X64, arbw-ci-macos]
+    timeout-minutes: 15
+    steps:
+      - name: Verify isolated ARBW CI macOS runner
+        shell: bash
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Darwin
+          test "$(id -un)" = _arbw_ci
+          test "${RUNNER_NAME:-}" = luna-arbw-ci-macos
+          test -z "${N8N_DEPLOY_API_KEY:-}"
+          test -z "${ARBW_TEST_POSTGRES_DSN:-}"
+          test -x /opt/local/bin/python3.13
+          test -x /opt/local/lib/postgresql16/bin/initdb
+          test "$HEAD_REPO" = "$REPO"
+      - name: Check out target commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # macOS専用RunnerでもNode.js 22をセットアップしてn8n Code nodeのJSテストに使用する。
+      - name: Set up Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Verify CLI tools required by tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --version
+
+      - name: Prepare isolated Python 3.13 virtual environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x /opt/local/bin/python3.13
+          /opt/local/bin/python3.13 -m venv "$RUNNER_TEMP/arbw-venv"
+          echo "$RUNNER_TEMP/arbw-venv/bin" >> "$GITHUB_PATH"
+          export PATH="$RUNNER_TEMP/arbw-venv/bin:$PATH"
+          python -c 'import sys; assert sys.version_info[:2]==(3,13); print(sys.executable)'
+
+      - name: Install locked Python environment
+        run: |
+          set -euo pipefail
+          python -m pip install --no-deps --only-binary=:all: --requirement poc/requirements.lock
+          python -m pip install --no-deps --no-build-isolation --editable .
+          python -m pip check
+
+      - name: Test article creation, lock ownership and run finalization on PostgreSQL
+        run: |
+          set -euo pipefail
+          bash manufacturing/ci/run_disposable_pg_macos.sh bash -c '
+            set -euo pipefail
+            python -m pytest -p no:cacheprovider -q -rs --junitxml="$RUNNER_TEMP/arbw-postgres-results.xml" \
+              manufacturing/tests/test_initial_schema_postgres.py \
+              manufacturing/tests/test_sync_run_lock_postgres.py \
+              manufacturing/tests/test_sync_candidate_lifecycle_postgres.py \
+              manufacturing/tests/test_candidate_migration_postgres.py \
+              manufacturing/tests/test_if02_long_lifecycle_postgres.py \
+              manufacturing/tests/test_verified_resume_tx05_postgres.py \
+              manufacturing/tests/test_tx05_hardening_postgres.py \
+              manufacturing/tests/test_tx06_embeddings_postgres.py \
+              manufacturing/tests/test_migration_0014_tx06_postgres.py \
+              manufacturing/tests/test_migration_0015_article_keyword_postgres.py \
+              manufacturing/tests/test_db_sync_role_paths_postgres.py \
+              manufacturing/tests/test_tx07_publication_postgres.py \
+              manufacturing/tests/test_tx08_tx09_exclusion_postgres.py \
+              manufacturing/tests/test_safe_candidate_failure_postgres.py \
+              manufacturing/tests/test_safe_failure_0009_upgrade.py \
+              manufacturing/tests/test_tx11_successor_migration.py \
+              manufacturing/tests/test_multi_site_postgres.py \
+              manufacturing/tests/test_migration_0012_postgres.py \
+              manufacturing/tests/test_six_outcome_event_log_postgres.py \
+              manufacturing/tests/test_run_lock_manual_recovery_postgres.py \
+              manufacturing/tests/test_article_api_postgres.py \
+              manufacturing/tests/test_sync_deadline_postgres.py \
+              manufacturing/tests/test_wf_arbw_postgres.py
+          '
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from xml.etree import ElementTree
+
+          root = ElementTree.parse(Path(os.environ["RUNNER_TEMP"]) / "arbw-postgres-results.xml").getroot()
+          total = len(list(root.iter("testcase")))
+          skipped = len(list(root.iter("skipped")))
+          print(f"PostgreSQL integration tests: {total} test cases, {skipped} skipped")
+          if total == 0 or skipped != 0:
+              raise SystemExit("PostgreSQL integration tests must execute without skips")
+          PY

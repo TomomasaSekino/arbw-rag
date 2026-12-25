@@ -1,0 +1,1 @@
+INSERT INTO arbw.event_log(execution_id,request_id,component_code,function_id,event_code,result_code,error_id,stage,safe_detail) VALUES (NULL,$1::uuid,'CMP-06','STAT-03','search_failed','ERROR',$2::text,'SRCH-04',$3::jsonb);

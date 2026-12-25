@@ -1,0 +1,23 @@
+-- 0011 is the successor to 0010, not PR #85's 010-014.
+BEGIN;
+DO $gate$
+BEGIN
+ IF current_user <> 'db_migrator' THEN
+  RAISE EXCEPTION 'ARBW_MIGRATION_ROLE_REQUIRED';
+ END IF;
+ IF NOT pg_try_advisory_xact_lock(hashtext('ARBW_SCHEMA_MIGRATION')) THEN
+  RAISE EXCEPTION 'ARBW_MIGRATION_LOCK_BUSY';
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM arbw.schema_migration WHERE migration_id='0010_tx11_successor') THEN
+  RAISE EXCEPTION 'ARBW_MULTISITE_PRIOR_MIGRATION_REQUIRED';
+ END IF;
+ IF EXISTS (SELECT 1 FROM arbw.schema_migration WHERE migration_id='0011_multi_site') THEN
+  RAISE EXCEPTION 'ARBW_MULTISITE_ALREADY_APPLIED';
+ END IF;
+END;
+$gate$;
+SET LOCAL ROLE db_owner;
+__MULTISITE_INSTALL_SQL__
+INSERT INTO arbw.schema_migration(migration_id,source_sha256)
+VALUES ('0011_multi_site','__MULTISITE_SOURCE_SHA256__');
+COMMIT;

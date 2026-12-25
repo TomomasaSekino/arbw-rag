@@ -1,0 +1,216 @@
+name: ARBW | n8n Workflow配備・公開
+
+# オーナーがmainにマージしたPRだけ配備する。PRの検証時にはSecretsを使わない。
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+    paths:
+      - "manufacturing/n8n/*.json"
+      - "manufacturing/n8n/arbw/**"
+      - "manufacturing/sql/**"
+      - "manufacturing/migrations/**"
+      - ".github/workflows/deploy-arbw-n8n.yml"
+      - "manufacturing/deploy/deploy_arbw_n8n.py"
+      - "manufacturing/deploy/cleanup_arbw_n8n.py"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arbw-n8n-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      ${{ github.event.pull_request.merged == true &&
+          github.event.pull_request.base.ref == 'main' &&
+          github.event.pull_request.merged_by.login == github.repository_owner &&
+          github.event.pull_request.merged_by.type == 'User' }}
+    runs-on: [self-hosted, macOS, X64, luna, arbw]
+    timeout-minutes: 65
+    steps:
+      - name: lunaのARBW専用runnerを確認
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${RUNNER_NAME:-}" = "luna-arbw-host"
+          test "$(uname -s)" = "Darwin"
+          test "$(id -u)" -ne 0
+          test -x /opt/local/bin/python3.13
+          curl --fail --silent --show-error --max-time 5 \
+            http://127.0.0.1:5678/healthz >/dev/null
+      - name: マージしたmainのコミットを取得
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+          persist-credentials: false
+      - name: ARBW対象WorkflowのみAPI配備・公開
+        id: deploy
+        shell: bash
+        env:
+          GITHUB_EVENT_ACTION: ${{ github.event.action }}
+          ARBW_OWNER_MERGE_APPROVED: "true"
+          N8N_DEPLOY_API_KEY: ${{ secrets.N8N_ARBW_API_KEY }}
+          ARBW_RUN_WEBHOOK_TOKEN: ${{ secrets.ARBW_RUN_WEBHOOK_TOKEN }}
+        run: |
+          set -euo pipefail
+          /opt/local/bin/python3.13 manufacturing/deploy/deploy_arbw_n8n.py
+      # One-shot #154 cleanup: only owner-merged PR #164, after the single ARBW deployed.
+      # Deletes only the six (ID, name) pairs unpublished by PR #161, in three steps:
+      # check and write the backup -> upload it (90 days) -> delete, only if the upload succeeded.
+      - name: ARBW旧Workflowの棚卸しとバックアップ書き出し
+        id: cleanup_backup
+        if: ${{ steps.deploy.outcome == 'success' && github.event.pull_request.number == 164 }}
+        shell: bash
+        env:
+          GITHUB_EVENT_ACTION: ${{ github.event.action }}
+          ARBW_OWNER_MERGE_APPROVED: "true"
+          ARBW_CLEANUP_PR_NUMBER: "164"
+          ARBW_GITHUB_PR_NUMBER: ${{ github.event.pull_request.number }}
+          ARBW_GITHUB_PR_MERGED: ${{ github.event.pull_request.merged }}
+          N8N_DEPLOY_API_KEY: ${{ secrets.N8N_ARBW_API_KEY }}
+        run: |
+          set -euo pipefail
+          /opt/local/bin/python3.13 manufacturing/deploy/cleanup_arbw_n8n.py --phase backup
+      - name: ARBW旧Workflowのバックアップを削除前にArtifact保存
+        id: cleanup_upload
+        if: ${{ steps.cleanup_backup.outcome == 'success' && github.event.pull_request.number == 164 }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: arbw-n8n-cleanup
+          path: arbw-n8n-cleanup/
+          if-no-files-found: error
+          retention-days: 90
+      - name: ARBW旧Workflowの削除
+        id: cleanup_delete
+        if: ${{ steps.cleanup_upload.outcome == 'success' && steps.cleanup_upload.outputs.artifact-id != '' && github.event.pull_request.number == 164 }}
+        shell: bash
+        env:
+          GITHUB_EVENT_ACTION: ${{ github.event.action }}
+          ARBW_OWNER_MERGE_APPROVED: "true"
+          ARBW_CLEANUP_PR_NUMBER: "164"
+          ARBW_GITHUB_PR_NUMBER: ${{ github.event.pull_request.number }}
+          ARBW_GITHUB_PR_MERGED: ${{ github.event.pull_request.merged }}
+          N8N_DEPLOY_API_KEY: ${{ secrets.N8N_ARBW_API_KEY }}
+          ARBW_BACKUP_ARTIFACT_ID: ${{ steps.cleanup_upload.outputs.artifact-id }}
+        run: |
+          set -euo pipefail
+          /opt/local/bin/python3.13 manufacturing/deploy/cleanup_arbw_n8n.py --phase delete
+      - name: ARBW旧Workflowの削除結果をArtifact保存
+        if: ${{ always() && github.event.pull_request.number == 164 }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: arbw-n8n-cleanup-result
+          path: arbw-n8n-cleanup-result/
+          if-no-files-found: ignore
+          retention-days: 90
+      # One-shot repair: only owner-merged PR #128 runs migrate and sync.
+      - name: TX06権限修正 0014 migration を実行
+        if: ${{ github.event.pull_request.number == 128 }}
+        shell: bash
+        env:
+          GITHUB_EVENT_ACTION: ${{ github.event.action }}
+          ARBW_OWNER_MERGE_APPROVED: "true"
+          ARBW_POST_MERGE_PR: "128"
+          ARBW_GITHUB_PR_NUMBER: ${{ github.event.pull_request.number }}
+          ARBW_GITHUB_PR_MERGED: ${{ github.event.pull_request.merged }}
+          N8N_DEPLOY_API_KEY: ${{ secrets.N8N_ARBW_API_KEY }}
+          ARBW_RUN_WEBHOOK_TOKEN: ${{ secrets.ARBW_RUN_WEBHOOK_TOKEN }}
+        run: |
+          set -euo pipefail
+          /opt/local/bin/python3.13 manufacturing/deploy/run_arbw_workflow.py --workflow migrate
+      - name: TX06権限修正後 sync を一度だけ実行
+        if: ${{ github.event.pull_request.number == 128 }}
+        shell: bash
+        env:
+          GITHUB_EVENT_ACTION: ${{ github.event.action }}
+          ARBW_OWNER_MERGE_APPROVED: "true"
+          ARBW_POST_MERGE_PR: "128"
+          ARBW_GITHUB_PR_NUMBER: ${{ github.event.pull_request.number }}
+          ARBW_GITHUB_PR_MERGED: ${{ github.event.pull_request.merged }}
+          N8N_DEPLOY_API_KEY: ${{ secrets.N8N_ARBW_API_KEY }}
+          ARBW_RUN_WEBHOOK_TOKEN: ${{ secrets.ARBW_RUN_WEBHOOK_TOKEN }}
+        run: |
+          set -euo pipefail
+          /opt/local/bin/python3.13 manufacturing/deploy/run_arbw_workflow.py --workflow sync
+      - name: 0014適用とsync応答をArtifactに保存
+        if: ${{ always() && github.event.pull_request.number == 128 }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: arbw-tx06-repair-result
+          path: arbw-run-result.json
+          if-no-files-found: ignore
+          retention-days: 7
+      # One-shot R3 A01: migration only, after owner merges PR #148.
+      - name: R3 A01 0015 migration を実行
+        if: ${{ github.event.pull_request.number == 148 }}
+        shell: bash
+        env:
+          GITHUB_EVENT_ACTION: ${{ github.event.action }}
+          ARBW_OWNER_MERGE_APPROVED: "true"
+          ARBW_POST_MERGE_PR: "148"
+          ARBW_GITHUB_PR_NUMBER: ${{ github.event.pull_request.number }}
+          ARBW_GITHUB_PR_MERGED: ${{ github.event.pull_request.merged }}
+          N8N_DEPLOY_API_KEY: ${{ secrets.N8N_ARBW_API_KEY }}
+          ARBW_RUN_WEBHOOK_TOKEN: ${{ secrets.ARBW_RUN_WEBHOOK_TOKEN }}
+        run: |
+          set -euo pipefail
+          /opt/local/bin/python3.13 manufacturing/deploy/run_arbw_workflow.py --workflow migrate
+      - name: 0015適用応答をArtifactに保存
+        if: ${{ always() && github.event.pull_request.number == 148 }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: arbw-r3-a01-migration-result
+          path: arbw-run-result.json
+          if-no-files-found: ignore
+          retention-days: 7
+      # One-shot R3 A03/A04: migration only, after owner merges PR #149.
+      - name: R3 A03/A04 0016 migration を実行
+        if: ${{ github.event.pull_request.number == 149 }}
+        shell: bash
+        env:
+          GITHUB_EVENT_ACTION: ${{ github.event.action }}
+          ARBW_OWNER_MERGE_APPROVED: "true"
+          ARBW_POST_MERGE_PR: "149"
+          ARBW_GITHUB_PR_NUMBER: ${{ github.event.pull_request.number }}
+          ARBW_GITHUB_PR_MERGED: ${{ github.event.pull_request.merged }}
+          N8N_DEPLOY_API_KEY: ${{ secrets.N8N_ARBW_API_KEY }}
+          ARBW_RUN_WEBHOOK_TOKEN: ${{ secrets.ARBW_RUN_WEBHOOK_TOKEN }}
+        run: |
+          set -euo pipefail
+          /opt/local/bin/python3.13 manufacturing/deploy/run_arbw_workflow.py --workflow migrate
+      - name: 0016適用応答をArtifactに保存
+        if: ${{ always() && github.event.pull_request.number == 149 }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: arbw-r3-article-api-migration-result
+          path: arbw-run-result.json
+          if-no-files-found: ignore
+          retention-days: 7
+      # One-shot #154 switch: migration 0017 only, after owner merges PR #161.
+      # 配備が成功していれば、途中の Artifact 保存などの成否に関係なく 0017 を適用する
+      # （統合版は公開済みで、sync が 0017 の関数を使うため）。
+      - name: "#154 統合版 0017 migration を実行"
+        if: ${{ !cancelled() && steps.deploy.outcome == 'success' && github.event.pull_request.number == 161 }}
+        shell: bash
+        env:
+          GITHUB_EVENT_ACTION: ${{ github.event.action }}
+          ARBW_OWNER_MERGE_APPROVED: "true"
+          ARBW_POST_MERGE_PR: "161"
+          ARBW_GITHUB_PR_NUMBER: ${{ github.event.pull_request.number }}
+          ARBW_GITHUB_PR_MERGED: ${{ github.event.pull_request.merged }}
+          N8N_DEPLOY_API_KEY: ${{ secrets.N8N_ARBW_API_KEY }}
+          ARBW_RUN_WEBHOOK_TOKEN: ${{ secrets.ARBW_RUN_WEBHOOK_TOKEN }}
+        run: |
+          set -euo pipefail
+          /opt/local/bin/python3.13 manufacturing/deploy/run_arbw_workflow.py --workflow migrate
+      - name: 0017適用応答をArtifactに保存
+        if: ${{ always() && github.event.pull_request.number == 161 }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: arbw-154-migration-result
+          path: arbw-run-result.json
+          if-no-files-found: ignore
+          retention-days: 7

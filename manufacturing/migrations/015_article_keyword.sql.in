@@ -1,0 +1,34 @@
+-- Migration 0015: R3 A01, one primary keyword per article.
+BEGIN;
+DO $gate$
+BEGIN
+ IF current_user <> 'db_migrator' THEN
+  RAISE EXCEPTION 'ARBW_MIGRATION_ROLE_REQUIRED';
+ END IF;
+ IF NOT pg_try_advisory_xact_lock(hashtext('ARBW_SCHEMA_MIGRATION')) THEN
+  RAISE EXCEPTION 'ARBW_MIGRATION_LOCK_BUSY';
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM arbw.schema_migration WHERE migration_id='0014_tx06_condition_lock') THEN
+  RAISE EXCEPTION 'ARBW_0015_PRIOR_MIGRATION_REQUIRED';
+ END IF;
+ IF EXISTS (SELECT 1 FROM arbw.schema_migration WHERE migration_id='0015_article_keyword') THEN
+  RAISE EXCEPTION 'ARBW_0015_ALREADY_APPLIED';
+ END IF;
+END;
+$gate$;
+SET LOCAL ROLE db_owner;
+CREATE TABLE arbw.article_keyword (
+    article_id bigint PRIMARY KEY REFERENCES arbw.article(article_id) ON DELETE CASCADE,
+    keyword text NOT NULL CHECK (btrim(keyword) <> ''),
+    source text NOT NULL CHECK (source IN ('shaman_queue','kw_file_llm','llm')),
+    evidence jsonb NOT NULL CHECK (jsonb_typeof(evidence) = 'object'),
+    decided_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+REVOKE ALL ON arbw.article_keyword FROM PUBLIC;
+-- A02 inserts only undecided articles; A03 and backup are read-only.
+GRANT SELECT, INSERT ON arbw.article_keyword TO db_sync;
+GRANT SELECT ON arbw.article_keyword TO db_search, db_backup;
+INSERT INTO arbw.schema_migration(migration_id,source_sha256)
+VALUES ('0015_article_keyword','__SOURCE_SHA256_0015__');
+COMMIT;

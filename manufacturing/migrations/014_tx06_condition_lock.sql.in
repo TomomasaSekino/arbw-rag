@@ -1,0 +1,26 @@
+-- Migration 0014: remove the SELECT-only embedding-condition row lock in TX06.
+-- No privilege grant, no other function changes.
+BEGIN;
+DO $gate$
+BEGIN
+ IF current_user <> 'db_migrator' THEN
+   RAISE EXCEPTION 'ARBW_MIGRATION_ROLE_REQUIRED';
+ END IF;
+ IF NOT pg_try_advisory_xact_lock(hashtext('ARBW_SCHEMA_MIGRATION')) THEN
+   RAISE EXCEPTION 'ARBW_MIGRATION_LOCK_BUSY';
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM arbw.schema_migration
+                WHERE migration_id='0013_sync_outcome_events') THEN
+   RAISE EXCEPTION 'ARBW_0014_PRIOR_MIGRATION_REQUIRED';
+ END IF;
+ IF EXISTS (SELECT 1 FROM arbw.schema_migration
+            WHERE migration_id='0014_tx06_condition_lock') THEN
+   RAISE EXCEPTION 'ARBW_0014_ALREADY_APPLIED';
+ END IF;
+END;
+$gate$;
+SET LOCAL ROLE db_owner;
+__INSTALL_0014__
+INSERT INTO arbw.schema_migration(migration_id,source_sha256)
+VALUES ('0014_tx06_condition_lock','__SOURCE_SHA256_0014__');
+COMMIT;

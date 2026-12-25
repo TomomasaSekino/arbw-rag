@@ -1,0 +1,29 @@
+minimumLimaVersion: "2.2.0"
+vmType: qemu
+arch: x86_64
+cpus: 2
+memory: 4GiB
+disk: 40GiB
+images:
+  - location: https://cloud-images.ubuntu.com/releases/resolute/release-20260720/ubuntu-26.04-server-cloudimg-amd64.img
+    arch: x86_64
+    digest: sha256:117816726abbdefc5ef3e38902e81a76f1c76c3610e709999d0885f9d5d9b477
+mounts: []
+portForwards:
+  - guestPort: 18080
+    hostIP: 127.0.0.1
+    hostPort: 18080
+  - guestPort: 18081
+    hostIP: 127.0.0.1
+    hostPort: 18081
+ssh:
+  localPort: 0
+  loadDotSSHPubKeys: false
+  forwardAgent: false
+containerd:
+  system: false
+  user: false
+hostResolver:
+  enabled: true
+  ipv6: false
+timezone: Asia/Tokyo

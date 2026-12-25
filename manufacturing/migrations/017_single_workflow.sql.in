@@ -1,0 +1,423 @@
+-- Migration 0017: functions for the single ARBW workflow (Issue #154).
+-- Adds functions only. Existing tables, views and functions are unchanged,
+-- so the current six workflows keep working until the switch-over.
+BEGIN;
+DO $gate$
+BEGIN
+ IF current_user <> 'db_migrator' THEN
+  RAISE EXCEPTION 'ARBW_MIGRATION_ROLE_REQUIRED';
+ END IF;
+ IF NOT pg_try_advisory_xact_lock(hashtext('ARBW_SCHEMA_MIGRATION')) THEN
+  RAISE EXCEPTION 'ARBW_MIGRATION_LOCK_BUSY';
+ END IF;
+ IF NOT EXISTS (SELECT 1 FROM arbw.schema_migration WHERE migration_id='0016_article_api') THEN
+  RAISE EXCEPTION 'ARBW_0017_PRIOR_MIGRATION_REQUIRED';
+ END IF;
+ IF EXISTS (SELECT 1 FROM arbw.schema_migration WHERE migration_id='0017_single_workflow') THEN
+  RAISE EXCEPTION 'ARBW_0017_ALREADY_APPLIED';
+ END IF;
+END;
+$gate$;
+SET LOCAL ROLE db_owner;
+
+-- True when the run was started for this site (start_site_run records the pair).
+CREATE FUNCTION arbw.run_belongs_to_account(p_execution uuid, p_account_id bigint)
+RETURNS boolean
+LANGUAGE sql STABLE SECURITY INVOKER
+AS $arbw_run_account$
+  SELECT EXISTS (
+    SELECT 1 FROM arbw.event_log l
+    WHERE l.execution_id = p_execution AND l.function_id = 'FR-16'
+      AND l.event_code = 'site_run_started'
+      AND l.safe_detail->>'account_id' = p_account_id::text);
+$arbw_run_account$;
+
+-- True for a JSON array of exactly p_dims finite numbers that are not all zero
+-- (a zero vector has no cosine direction). Values must also fit pgvector's float4.
+CREATE FUNCTION arbw.is_usable_vector(p_vector jsonb, p_dims integer)
+RETURNS boolean
+LANGUAGE sql IMMUTABLE SECURITY INVOKER
+AS $arbw_usable_vector$
+  -- CASE keeps every cast behind its type check (SQL does not promise AND/OR order).
+  SELECT CASE WHEN jsonb_typeof(p_vector) IS DISTINCT FROM 'array' THEN false
+              WHEN jsonb_array_length(p_vector) <> p_dims THEN false
+              WHEN EXISTS (SELECT 1 FROM jsonb_array_elements(p_vector) AS v(x)
+                           WHERE jsonb_typeof(v.x) <> 'number') THEN false
+              ELSE NOT EXISTS (SELECT 1 FROM jsonb_array_elements(p_vector) AS v(x)
+                               WHERE abs((v.x #>> '{}')::numeric) > 3.4e38)
+               AND EXISTS (SELECT 1 FROM jsonb_array_elements(p_vector) AS v(x)
+                           WHERE (v.x #>> '{}')::numeric <> 0)
+         END;
+$arbw_usable_vector$;
+
+-- Starts one site's run and returns what the workflow needs to compare with
+-- WordPress: every known article of the site, its last seen modified time,
+-- whether it is hidden from search, and the body hash of its current
+-- generation (only when that generation is fully embedded with the ACTIVE
+-- model, so a model change always re-embeds).
+CREATE FUNCTION arbw.start_site_run(p_execution uuid, p_trigger text, p_site_id text)
+RETURNS TABLE(account_id text, known jsonb)
+LANGUAGE plpgsql SECURITY INVOKER
+AS $arbw_start_site_run$
+#variable_conflict use_column
+DECLARE
+  v_account bigint;
+BEGIN
+  v_account := arbw.resolve_account_id(p_site_id);
+  -- Starting and finishing runs of one account take turns (released at commit).
+  PERFORM pg_advisory_xact_lock(hashtext('ARBW_SITE_RUN'), hashtext(v_account::text));
+  INSERT INTO arbw.sync_run(execution_id, trigger_type, mode)
+  VALUES (p_execution, p_trigger, 'normal');
+  INSERT INTO arbw.event_log(execution_id, request_id, component_code, function_id,
+                             event_code, result_code, stage, safe_detail)
+  VALUES (p_execution, p_execution, 'CMP-06', 'FR-16', 'site_run_started', 'RUNNING',
+          'ND-SYNC-004', jsonb_build_object('site_id', p_site_id, 'account_id', v_account::text));
+  RETURN QUERY
+  SELECT v_account::text,
+         COALESCE(jsonb_agg(jsonb_build_object(
+           'wp_post_id', a.wp_post_id::text,
+           'modified_gmt', to_char(a.baseline_modified_at AT TIME ZONE 'UTC',
+                                   'YYYY-MM-DD"T"HH24:MI:SS'),
+           'suppressed', EXISTS (SELECT 1 FROM arbw.search_suppression s
+                                 WHERE s.article_id = a.article_id),
+           'content_sha256', (
+             SELECT w.content_sha256::text
+             FROM arbw.generation g
+             JOIN arbw.generation_work w ON w.generation_id = g.generation_id
+             WHERE g.generation_id = a.current_generation_id
+               AND g.published_at IS NOT NULL
+               AND g.expected_chunk_count = (
+                 SELECT count(*) FROM arbw.chunk c
+                 JOIN arbw.chunk_embedding e ON e.chunk_id = c.chunk_id
+                 JOIN arbw.embedding_condition ec ON ec.condition_id = e.condition_id
+                 WHERE c.generation_id = g.generation_id
+                   AND ec.lifecycle_state = 'ACTIVE'))
+         ) ORDER BY a.wp_post_id), '[]'::jsonb)
+  FROM arbw.article a
+  WHERE a.account_id = v_account;
+END;
+$arbw_start_site_run$;
+
+-- Saves one article in ONE transaction: generation, metadata, raw body,
+-- chunks and embeddings, then switches the article to it and shows it in
+-- search again. If this fails, everything rolls back and the next run retries.
+-- p_chunks / p_embeddings as JSON null mean "the body is unchanged": chunks
+-- and embeddings are copied from the current generation instead of being
+-- embedded again.
+CREATE FUNCTION arbw.save_article_generation(
+  p_execution uuid, p_account_id bigint, p_wp_post_id bigint,
+  p_article jsonb, p_chunks jsonb, p_embeddings jsonb, p_model jsonb)
+RETURNS TABLE(wp_post_id text, outcome_code text, generation_id text)
+LANGUAGE plpgsql SECURITY INVOKER
+AS $arbw_save_article$
+#variable_conflict use_column
+DECLARE
+  v_article bigint;
+  v_current bigint;
+  v_generation bigint;
+  v_condition bigint;
+  v_dims integer;
+  v_body text;
+  v_norm text;
+  v_sha text;
+  v_modified timestamptz;
+  v_date timestamptz;
+  v_reuse boolean;
+  v_count integer;
+  v_cur arbw.generation%ROWTYPE;
+  v_meta arbw.generation_metadata%ROWTYPE;
+  v_cur_sha text;
+BEGIN
+  PERFORM 1 FROM arbw.sync_run r
+  WHERE r.execution_id = p_execution AND r.result_code = 'RUNNING' AND r.ended_at IS NULL
+  FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'ARBW_SAVE_INACTIVE_RUN'; END IF;
+  IF NOT arbw.run_belongs_to_account(p_execution, p_account_id) THEN
+    RAISE EXCEPTION 'ARBW_SAVE_RUN_ACCOUNT_MISMATCH';
+  END IF;
+  -- Saving, starting and finishing runs of one account take turns (released at
+  -- commit), so the later-run check below sees every run that started before
+  -- and no run can start between that check and the write.
+  PERFORM pg_advisory_xact_lock(hashtext('ARBW_SITE_RUN'), hashtext(p_account_id::text));
+
+  IF p_wp_post_id IS NULL OR p_wp_post_id <= 0
+     OR jsonb_typeof(p_article) IS DISTINCT FROM 'object'
+     OR jsonb_typeof(p_article->'title') IS DISTINCT FROM 'string'
+     OR jsonb_typeof(p_article->'url') IS DISTINCT FROM 'string'
+     OR jsonb_typeof(p_article->'modified_gmt') IS DISTINCT FROM 'string'
+     OR jsonb_typeof(p_article->'date_gmt') NOT IN ('string', 'null')
+     OR jsonb_typeof(p_article->'category_ids') IS DISTINCT FROM 'array'
+     OR jsonb_typeof(p_article->'tag_ids') IS DISTINCT FROM 'array'
+     OR jsonb_typeof(p_article->'raw_body') IS DISTINCT FROM 'string'
+     OR jsonb_typeof(p_article->'normalized_text') IS DISTINCT FROM 'string'
+     OR p_article->>'raw_body' = '' OR p_article->>'normalized_text' = ''
+  THEN RAISE EXCEPTION 'ARBW_SAVE_ARTICLE_INVALID'; END IF;
+
+  v_body := p_article->>'raw_body';
+  v_norm := p_article->>'normalized_text';
+  v_sha := encode(sha256(convert_to(v_body, 'UTF8')), 'hex');
+  v_modified := (p_article->>'modified_gmt')::timestamp AT TIME ZONE 'UTC';
+  v_date := CASE WHEN jsonb_typeof(p_article->'date_gmt') = 'string'
+                 THEN (p_article->>'date_gmt')::timestamp AT TIME ZONE 'UTC' END;
+  v_reuse := COALESCE(jsonb_typeof(p_chunks), 'null') = 'null';
+  IF v_reuse AND COALESCE(jsonb_typeof(p_embeddings), 'null') <> 'null' THEN
+    RAISE EXCEPTION 'ARBW_SAVE_INPUT_INVALID';
+  END IF;
+  -- The body changed, so the embedding API had to answer: a missing answer is an error.
+  IF NOT v_reuse AND COALESCE(jsonb_typeof(p_embeddings), 'null') = 'null' THEN
+    RAISE EXCEPTION 'ARBW_SAVE_EMBEDDINGS_MISSING';
+  END IF;
+
+  SELECT ec.condition_id, ec.dimensions INTO v_condition, v_dims
+  FROM arbw.embedding_condition ec
+  WHERE ec.lifecycle_state = 'ACTIVE'
+    AND ec.provider_code = p_model->>'provider'
+    AND ec.model_id = p_model->>'model'
+    AND ec.model_revision = p_model->>'revision';
+  IF NOT FOUND THEN RAISE EXCEPTION 'ARBW_SAVE_MODEL_MISMATCH'; END IF;
+
+  -- Takes the article row lock for the rest of the transaction.
+  INSERT INTO arbw.article AS a(account_id, wp_post_id) VALUES (p_account_id, p_wp_post_id)
+  ON CONFLICT ON CONSTRAINT article_account_wp_post_id_key
+  DO UPDATE SET updated_at = a.updated_at
+  RETURNING a.article_id, a.current_generation_id INTO v_article, v_current;
+  INSERT INTO arbw.article_state(article_id) VALUES (v_article)
+  ON CONFLICT ON CONSTRAINT article_state_pkey DO NOTHING;
+
+  SELECT g.* INTO v_cur FROM arbw.generation g
+  WHERE g.generation_id = v_current AND g.published_at IS NOT NULL;
+  SELECT w.content_sha256 INTO v_cur_sha FROM arbw.generation_work w
+  WHERE w.generation_id = v_cur.generation_id;
+  SELECT m.* INTO v_meta FROM arbw.generation_metadata m
+  WHERE m.generation_id = v_cur.generation_id;
+
+  -- A run never replaces a generation written by a later run. "Later" is the
+  -- order of the start records (an identity column), as in finish_site_run.
+  IF EXISTS (SELECT 1 FROM arbw.event_log mine, arbw.event_log theirs
+             WHERE mine.execution_id = p_execution
+               AND theirs.execution_id = v_cur.created_by_execution_id
+               AND mine.function_id = 'FR-16' AND mine.event_code = 'site_run_started'
+               AND theirs.function_id = 'FR-16' AND theirs.event_code = 'site_run_started'
+               AND theirs.event_id > mine.event_id) THEN
+    RAISE EXCEPTION 'ARBW_SAVE_STALE_RUN';
+  END IF;
+
+  IF v_reuse THEN
+    IF v_cur.generation_id IS NULL OR v_cur_sha IS DISTINCT FROM v_sha THEN
+      RAISE EXCEPTION 'ARBW_SAVE_REUSE_BODY_CHANGED';
+    END IF;
+    -- Reuse only vectors of the ACTIVE model for every chunk; otherwise the
+    -- next run reads no hash for this article and embeds it again.
+    IF v_cur.expected_chunk_count IS DISTINCT FROM (
+         SELECT count(*) FROM arbw.chunk c
+         JOIN arbw.chunk_embedding e ON e.chunk_id = c.chunk_id AND e.condition_id = v_condition
+         WHERE c.generation_id = v_cur.generation_id) THEN
+      RAISE EXCEPTION 'ARBW_SAVE_REUSE_NOT_EMBEDDED';
+    END IF;
+    IF v_meta.title = p_article->>'title'
+       AND v_meta.source_url = p_article->>'url'
+       AND v_meta.category_ids = p_article->'category_ids'
+       AND v_meta.tag_ids = p_article->'tag_ids'
+       AND v_meta.wp_modified_at = v_modified
+       AND v_meta.wp_published_at IS NOT DISTINCT FROM v_date
+    THEN
+      UPDATE arbw.article a SET baseline_exists = true, baseline_post_type = 'post',
+        baseline_status = 'publish', baseline_modified_at = v_modified,
+        last_synced_at = clock_timestamp(), updated_at = clock_timestamp()
+      WHERE a.article_id = v_article;
+      UPDATE arbw.article_state s SET state_code = 'ST-03', phase_code = NULL,
+        publication_code = 'PUB-02', failed_phase_code = NULL, last_error_id = NULL,
+        last_execution_id = p_execution, state_updated_at = clock_timestamp(),
+        version = s.version + 1
+      WHERE s.article_id = v_article;
+      DELETE FROM arbw.search_suppression s WHERE s.article_id = v_article;
+      wp_post_id := p_wp_post_id::text;
+      outcome_code := 'UNCHANGED';
+      generation_id := v_cur.generation_id::text;
+      RETURN NEXT;
+      RETURN;
+    END IF;
+    v_count := v_cur.expected_chunk_count;
+  ELSE
+    IF jsonb_typeof(p_chunks) IS DISTINCT FROM 'array'
+       OR jsonb_typeof(p_embeddings) IS DISTINCT FROM 'array'
+       OR jsonb_array_length(p_chunks) = 0
+       OR jsonb_array_length(p_chunks) <> jsonb_array_length(p_embeddings)
+    THEN RAISE EXCEPTION 'ARBW_SAVE_CHUNKS_INVALID'; END IF;
+    v_count := jsonb_array_length(p_chunks);
+    IF EXISTS (
+      SELECT 1 FROM jsonb_array_elements(p_chunks) WITH ORDINALITY AS c(x, n)
+      WHERE CASE WHEN jsonb_typeof(c.x->'chunk_index') IS DISTINCT FROM 'number'
+                   OR jsonb_typeof(c.x->'start_offset') IS DISTINCT FROM 'number'
+                   OR jsonb_typeof(c.x->'end_offset') IS DISTINCT FROM 'number'
+                   OR jsonb_typeof(c.x->'chunk_text') IS DISTINCT FROM 'string' THEN true
+                 WHEN (c.x->>'chunk_index')::numeric <> c.n - 1 THEN true
+                 ELSE c.x->>'chunk_text' = ''
+                   OR (c.x->>'start_offset')::numeric < 0
+                   OR (c.x->>'end_offset')::numeric <= (c.x->>'start_offset')::numeric END)
+    THEN RAISE EXCEPTION 'ARBW_SAVE_CHUNKS_INVALID'; END IF;
+    IF EXISTS (
+      SELECT 1 FROM jsonb_array_elements(p_embeddings) WITH ORDINALITY AS e(x, n)
+      WHERE CASE WHEN jsonb_typeof(e.x->'index') IS DISTINCT FROM 'number' THEN true
+                 WHEN (e.x->>'index')::numeric <> e.n - 1 THEN true
+                 ELSE NOT arbw.is_usable_vector(e.x->'embedding', v_dims) END)
+    THEN RAISE EXCEPTION 'ARBW_SAVE_EMBEDDINGS_INVALID'; END IF;
+  END IF;
+
+  -- An unpublished generation can only be left over from the old workflows.
+  DELETE FROM arbw.generation g WHERE g.article_id = v_article AND g.published_at IS NULL;
+
+  INSERT INTO arbw.generation AS g(article_id, trigger_code, created_by_execution_id,
+                                   normalized_char_count, normalized_sha256, expected_chunk_count)
+  VALUES (v_article, CASE WHEN v_cur.generation_id IS NULL THEN 'added' ELSE 'updated' END,
+          p_execution,
+          CASE WHEN v_reuse THEN v_cur.normalized_char_count ELSE char_length(v_norm) END,
+          CASE WHEN v_reuse THEN v_cur.normalized_sha256
+               ELSE encode(sha256(convert_to(v_norm, 'UTF8')), 'hex') END,
+          v_count)
+  RETURNING g.generation_id INTO v_generation;
+
+  INSERT INTO arbw.generation_metadata(generation_id, title, source_url, category_ids, tag_ids,
+                                       wp_modified_at, wp_published_at, fetched_post_type,
+                                       fetched_status, synced_at)
+  VALUES (v_generation, p_article->>'title', p_article->>'url', p_article->'category_ids',
+          p_article->'tag_ids', v_modified, v_date, 'post', 'publish', clock_timestamp());
+  INSERT INTO arbw.generation_work(generation_id, raw_body, source_snapshot, content_sha256)
+  VALUES (v_generation, v_body,
+          jsonb_build_object('wp_post_id', p_wp_post_id::text,
+                             'post_modified_gmt', p_article->>'modified_gmt'),
+          v_sha);
+
+  IF v_reuse THEN
+    INSERT INTO arbw.chunk(generation_id, chunk_index, start_offset, end_offset,
+                           chunk_text, chunk_sha256)
+    SELECT v_generation, c.chunk_index, c.start_offset, c.end_offset, c.chunk_text, c.chunk_sha256
+    FROM arbw.chunk c WHERE c.generation_id = v_cur.generation_id;
+    INSERT INTO arbw.chunk_embedding(chunk_id, condition_id, embedding)
+    SELECT n.chunk_id, e.condition_id, e.embedding
+    FROM arbw.chunk o
+    JOIN arbw.chunk_embedding e ON e.chunk_id = o.chunk_id AND e.condition_id = v_condition
+    JOIN arbw.chunk n ON n.generation_id = v_generation AND n.chunk_index = o.chunk_index
+    WHERE o.generation_id = v_cur.generation_id;
+  ELSE
+    INSERT INTO arbw.chunk(generation_id, chunk_index, start_offset, end_offset,
+                           chunk_text, chunk_sha256)
+    SELECT v_generation, (c.x->>'chunk_index')::integer, (c.x->>'start_offset')::bigint,
+           (c.x->>'end_offset')::bigint, c.x->>'chunk_text',
+           encode(sha256(convert_to(c.x->>'chunk_text', 'UTF8')), 'hex')
+    FROM jsonb_array_elements(p_chunks) AS c(x);
+    INSERT INTO arbw.chunk_embedding(chunk_id, condition_id, embedding)
+    SELECT n.chunk_id, v_condition, (e.x->'embedding')::text::public.vector
+    FROM jsonb_array_elements(p_embeddings) AS e(x)
+    JOIN arbw.chunk n ON n.generation_id = v_generation
+                     AND n.chunk_index = (e.x->>'index')::integer;
+  END IF;
+
+  SELECT count(*) INTO v_count FROM arbw.chunk c
+  JOIN arbw.chunk_embedding e ON e.chunk_id = c.chunk_id AND e.condition_id = v_condition
+  WHERE c.generation_id = v_generation;
+  IF v_count IS DISTINCT FROM (SELECT g.expected_chunk_count FROM arbw.generation g
+                               WHERE g.generation_id = v_generation) THEN
+    RAISE EXCEPTION 'ARBW_SAVE_EMBEDDINGS_INCOMPLETE';
+  END IF;
+
+  UPDATE arbw.generation g SET published_at = clock_timestamp()
+  WHERE g.generation_id = v_generation;
+  UPDATE arbw.article a SET current_generation_id = v_generation, baseline_exists = true,
+    baseline_post_type = 'post', baseline_status = 'publish', baseline_modified_at = v_modified,
+    last_synced_at = clock_timestamp(), updated_at = clock_timestamp()
+  WHERE a.article_id = v_article;
+  UPDATE arbw.article_state s SET state_code = 'ST-03', phase_code = NULL,
+    publication_code = 'PUB-02', failed_phase_code = NULL, last_error_id = NULL,
+    last_execution_id = p_execution, state_updated_at = clock_timestamp(),
+    version = s.version + 1
+  WHERE s.article_id = v_article;
+  DELETE FROM arbw.search_suppression s WHERE s.article_id = v_article;
+
+  wp_post_id := p_wp_post_id::text;
+  outcome_code := 'UPDATED';
+  generation_id := v_generation::text;
+  RETURN NEXT;
+END;
+$arbw_save_article$;
+
+-- Hides articles that are no longer in the site's complete public list, then
+-- finishes the run with the existing guarded finalizer. A run that was never
+-- recorded (the start itself failed) is reported as FAILURE without changes.
+CREATE FUNCTION arbw.finish_site_run(
+  p_execution uuid, p_account_id bigint, p_missing jsonb, p_result text,
+  p_target integer, p_updated integer, p_error integer, p_skipped integer)
+RETURNS TABLE(execution_id text, result_code text, excluded_count integer)
+LANGUAGE plpgsql SECURITY INVOKER
+AS $arbw_finish_site_run$
+#variable_conflict use_column
+DECLARE
+  v_excluded integer := 0;
+  v_result text;
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM arbw.sync_run r WHERE r.execution_id = p_execution) THEN
+    execution_id := p_execution::text;
+    result_code := 'FAILURE';
+    excluded_count := 0;
+    RETURN NEXT;
+    RETURN;
+  END IF;
+  IF p_account_id IS NOT NULL AND NOT arbw.run_belongs_to_account(p_execution, p_account_id) THEN
+    RAISE EXCEPTION 'ARBW_FINISH_RUN_ACCOUNT_MISMATCH';
+  END IF;
+  -- Starting and finishing runs of one account take turns (released at commit),
+  -- so a run that starts while this one finishes waits, and the check below
+  -- sees every run that started before.
+  IF p_account_id IS NOT NULL THEN
+    PERFORM pg_advisory_xact_lock(hashtext('ARBW_SITE_RUN'), hashtext(p_account_id::text));
+  END IF;
+  -- A run's list of missing articles is stale once a later run of the same
+  -- account has started (that run may have found and saved them again), so an
+  -- older run only records its end and never hides articles. "Later" is the
+  -- order of the start records (an identity column), unique even when two
+  -- runs start at the same time.
+  IF jsonb_typeof(p_missing) = 'array' AND jsonb_array_length(p_missing) > 0
+     AND NOT EXISTS (
+       SELECT 1 FROM arbw.event_log mine
+       JOIN arbw.event_log theirs
+         ON theirs.function_id = 'FR-16' AND theirs.event_code = 'site_run_started'
+        AND theirs.safe_detail->>'account_id' = p_account_id::text
+        AND theirs.event_id > mine.event_id
+       WHERE mine.execution_id = p_execution AND mine.function_id = 'FR-16'
+         AND mine.event_code = 'site_run_started'
+         AND mine.safe_detail->>'account_id' = p_account_id::text) THEN
+    WITH hidden AS (
+      INSERT INTO arbw.search_suppression(article_id, reason_code, execution_id)
+      SELECT a.article_id, 'complete_deleted', p_execution
+      FROM arbw.article a
+      WHERE a.account_id = p_account_id
+        AND a.wp_post_id IN (SELECT x::bigint FROM jsonb_array_elements_text(p_missing) AS m(x))
+      ON CONFLICT ON CONSTRAINT search_suppression_pkey DO NOTHING
+      RETURNING 1)
+    SELECT count(*) INTO v_excluded FROM hidden;
+  END IF;
+  SELECT f.result_code INTO v_result
+  FROM arbw.finish_sync_run_guarded(p_execution, p_result, p_target, p_updated,
+                                    v_excluded, p_error, p_skipped) AS f;
+  IF v_result IS NULL THEN RAISE EXCEPTION 'ARBW_SYNC_FINALIZATION_INVALID'; END IF;
+  execution_id := p_execution::text;
+  result_code := v_result;
+  excluded_count := v_excluded;
+  RETURN NEXT;
+END;
+$arbw_finish_site_run$;
+
+REVOKE ALL ON FUNCTION arbw.run_belongs_to_account(uuid, bigint) FROM PUBLIC;
+REVOKE ALL ON FUNCTION arbw.is_usable_vector(jsonb, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION arbw.run_belongs_to_account(uuid, bigint) TO db_sync;
+GRANT EXECUTE ON FUNCTION arbw.is_usable_vector(jsonb, integer) TO db_sync, db_search;
+REVOKE ALL ON FUNCTION arbw.start_site_run(uuid, text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION arbw.save_article_generation(uuid, bigint, bigint, jsonb, jsonb, jsonb, jsonb) FROM PUBLIC;
+REVOKE ALL ON FUNCTION arbw.finish_site_run(uuid, bigint, jsonb, text, integer, integer, integer, integer) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION arbw.start_site_run(uuid, text, text) TO db_sync;
+GRANT EXECUTE ON FUNCTION arbw.save_article_generation(uuid, bigint, bigint, jsonb, jsonb, jsonb, jsonb) TO db_sync;
+GRANT EXECUTE ON FUNCTION arbw.finish_site_run(uuid, bigint, jsonb, text, integer, integer, integer, integer) TO db_sync;
+
+INSERT INTO arbw.schema_migration(migration_id, source_sha256)
+VALUES ('0017_single_workflow', '__SOURCE_SHA256_0017__');
+COMMIT;

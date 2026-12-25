@@ -1,0 +1,99 @@
+name: ARBW | n8n Workflow手動実行
+
+on:
+  workflow_call:
+    inputs:
+      workflow:
+        description: 実行するWorkflow
+        type: string
+        required: true
+      query:
+        description: search-checkの検索語
+        type: string
+        required: false
+        default: ''
+  workflow_dispatch:
+    inputs:
+      workflow:
+        description: 実行するWorkflow
+        type: choice
+        required: true
+        options:
+          - sync
+          - migrate
+          - search-check
+          - article-api-check
+          - article-list-export
+          - keyword-register
+          - keyword-register-incremental
+      query:
+        description: search-check の検証用検索語（内容はGitHub Actions入力として扱われるため機密情報禁止）
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arbw-n8n-run
+  cancel-in-progress: false
+
+jobs:
+  run:
+    if: >-
+      ${{ github.ref == 'refs/heads/main' &&
+          github.actor == github.repository_owner &&
+          github.triggering_actor == github.repository_owner &&
+          (github.event_name == 'workflow_dispatch' ||
+           (github.event_name == 'issue_comment' &&
+            github.event.action == 'created' &&
+            github.event.comment.author_association == 'OWNER' &&
+            github.event.comment.user.login == github.repository_owner &&
+            inputs.workflow != 'migrate')) }}
+    runs-on: [self-hosted, macOS, X64, luna, arbw]
+    timeout-minutes: 65
+    steps:
+      - name: lunaのARBW専用runnerを確認
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "${RUNNER_NAME:-}" = "luna-arbw-host"
+          test "$(uname -s)" = "Darwin"
+          test "$(id -u)" -ne 0
+          test -x /opt/local/bin/python3.13
+          curl --fail --silent --show-error --max-time 5 \
+            http://127.0.0.1:5678/healthz >/dev/null
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: ARBW Workflowを実行して完了応答を保存
+        shell: bash
+        env:
+          ARBW_WORKFLOW: ${{ inputs.workflow }}
+          ARBW_SEARCH_QUERY: ${{ inputs.query }}
+          ARBW_RUN_WEBHOOK_TOKEN: ${{ secrets.ARBW_RUN_WEBHOOK_TOKEN }}
+          N8N_DEPLOY_API_KEY: ${{ secrets.N8N_ARBW_API_KEY }}
+          GITHUB_REPOSITORY_OWNER: ${{ github.repository_owner }}
+          GITHUB_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          GITHUB_EVENT_ACTION: ${{ github.event.action }}
+          ARBW_COMMENT_AUTHORIZED: ${{ github.event_name == 'issue_comment' && github.event.action == 'created' && github.event.comment.author_association == 'OWNER' && github.event.comment.user.login == github.repository_owner && inputs.workflow != 'migrate' }}
+        run: |
+          set -euo pipefail
+          /opt/local/bin/python3.13 manufacturing/deploy/run_arbw_workflow.py \
+            --workflow "$ARBW_WORKFLOW" --query "$ARBW_SEARCH_QUERY"
+      - name: n8nの応答をArtifactに保存
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: arbw-run-result
+          path: arbw-run-result.json
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: 記事一覧の全件を別Artifactに保存
+        if: success() && inputs.workflow == 'article-list-export'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: arbw-article-list
+          path: arbw-article-list.json
+          if-no-files-found: error
+          retention-days: 7
